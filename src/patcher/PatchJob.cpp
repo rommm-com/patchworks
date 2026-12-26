@@ -36,6 +36,14 @@ bool patchChangesNothing(const std::vector<uint8_t>& image, const std::vector<ui
     return core::applyPatch(copy, patch, problem) && copy == image;
 }
 
+// The image the patch is applied to: the one it asks for by its checksum, or else whatever the file holds.
+std::vector<uint8_t> imageFor(const std::vector<uint8_t>& file, const PatchInfo& info) {
+    if (info.mark == Mark::Bad || !info.hasSourceChecksum) return core::cartridgeImage(file);
+    std::vector<uint8_t> image = core::cartridgeImage(file, info.sourceChecksum);
+    if (core::crc32(image) == info.sourceChecksum) return image;
+    return info.hasResultChecksum ? core::cartridgeImage(file, info.resultChecksum) : image;
+}
+
 } // namespace
 
 std::string originalName(uint32_t checksum) {
@@ -46,11 +54,6 @@ std::string originalName(uint32_t checksum) {
         case core::kGbaOriginalChecksum: return "Advance 4 (USA, Rev 1)";
         default: return {};
     }
-}
-
-std::vector<uint8_t> imageOf(const std::vector<uint8_t>& file) {
-    if (file.size() % 1024 != core::kCopierHeader) return file;
-    return std::vector<uint8_t>(file.begin() + static_cast<std::ptrdiff_t>(core::kCopierHeader), file.end());
 }
 
 PatchInfo inspectPatch(const std::vector<uint8_t>& patch, const std::string& sidecar) {
@@ -111,8 +114,8 @@ RomInfo inspectRom(const std::vector<uint8_t>& file, const std::vector<uint8_t>&
         stop(rom, "keine ROM", "Das ist keine ROM-Datei eines Spiels. Bitte die ROM-Datei wählen.");
         return rom;
     }
-    rom.hasCopierHeader = file.size() % 1024 == core::kCopierHeader;
-    const std::vector<uint8_t> image = imageOf(file);
+    const std::vector<uint8_t> image = imageFor(file, info);
+    rom.hasCopierHeader = image.size() != file.size();
     rom.checksum = core::crc32(image);
     const bool original = rom.checksum == core::kOriginalChecksum;
     const bool usable = info.mark != Mark::Bad && !patch.empty();
@@ -162,7 +165,7 @@ Outcome applyJob(const std::vector<uint8_t>& romFile, const std::vector<uint8_t>
         out.text = sentence(rom.text, rom.advice);
         return out;
     }
-    std::vector<uint8_t> image = imageOf(romFile);
+    std::vector<uint8_t> image = imageFor(romFile, info);
     std::string problem;
     if (!core::applyPatch(image, patch, problem)) {
         out.text = std::string(tr("Patchen nicht möglich")) + ": " + problem + ". " + tr("Bitte Patch und ROM prüfen.");

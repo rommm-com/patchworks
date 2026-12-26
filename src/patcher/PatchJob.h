@@ -53,9 +53,6 @@ Outcome applyJob(const std::vector<uint8_t>& romFile, const std::vector<uint8_t>
 // The game an image is by its checksum, for the originals the editor works on. Empty for every other image.
 std::string originalName(uint32_t checksum);
 
-// The image of a file: the same bytes, or without the 512 byte header of old copiers.
-std::vector<uint8_t> imageOf(const std::vector<uint8_t>& file);
-
 // The output uses the cartridge's extension, with .sfc for SNES images.
 std::string outputExtension(const std::string& romFileName);
 std::string outputFileName(const std::string& patchFileName, const std::string& romFileName);

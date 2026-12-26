@@ -17,6 +17,24 @@ namespace {
 constexpr char kIpsStart[] = "PATCH";
 constexpr char kIpsEnd[] = "EOF";
 constexpr size_t kIpsStartBytes = 5;
+constexpr size_t kImageStep = 1024;       // every cartridge image is a multiple of this
+// Where an image says its own checksum, and next to it the complement.
+constexpr size_t kComplementAt = 0x7FDC, kChecksumAt = 0x7FDE;
+
+// Whether the length of a file leaves room for the bytes of an old copier.
+bool mayHaveCopierHeader(const std::vector<uint8_t>& file) { return file.size() > kCopierHeader && file.size() % kImageStep == kCopierHeader; }
+
+bool headerInOrder(const uint8_t* image, size_t size) {
+    if (size < kChecksumAt + 2) return false;
+    const auto word = [&](size_t at) { return image[at] | image[at + 1] << 8; };
+    return (word(kComplementAt) ^ word(kChecksumAt)) == 0xFFFF;
+}
+
+std::vector<uint8_t> withoutCopierHeader(std::vector<uint8_t> file) {
+    file.erase(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(kCopierHeader));
+    return file;
+}
+
 constexpr size_t kIpsEndBytes = 3;
 constexpr size_t kIpsRecordHead = 5;      // offset and length
 constexpr size_t kIpsRunTail = 3;         // repeat count and value
@@ -461,6 +479,21 @@ std::vector<uint8_t> makePatch(const std::vector<uint8_t>& from, const std::vect
     put32(out, crc32(to));
     put32(out, crc32(out));
     return out;
+}
+
+std::vector<uint8_t> cartridgeImage(std::vector<uint8_t> file, uint32_t wanted) {
+    if (!mayHaveCopierHeader(file) || crc32(file) == wanted || crc32(file.data() + kCopierHeader, file.size() - kCopierHeader) != wanted) return file;
+    return withoutCopierHeader(std::move(file));
+}
+
+std::vector<uint8_t> cartridgeImage(std::vector<uint8_t> file) {
+    if (!mayHaveCopierHeader(file)) return file;
+    const uint8_t* rest = file.data() + kCopierHeader;
+    const size_t size = file.size() - kCopierHeader;
+    const uint32_t checksum = crc32(rest, size);
+    const bool original = checksum == kOriginalChecksum || checksum == kStandaloneOriginalChecksum || checksum == kNesOriginalChecksum || checksum == kGbaOriginalChecksum;
+    if (!original && (headerInOrder(file.data(), file.size()) || !headerInOrder(rest, size))) return file;
+    return withoutCopierHeader(std::move(file));
 }
 
 } // namespace core

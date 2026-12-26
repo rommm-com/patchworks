@@ -280,6 +280,36 @@ Bytes withHeader(const Bytes& image) {
     return out;
 }
 
+// Files that only look as if an old copier had put its bytes in front.
+void checkCopierHeader(const Bytes& from, const Bytes& patch, patcher::PatchInfo info) {
+    info.sourceChecksum = core::crc32(from);
+    const auto refused = [&](const Bytes& file, const Bytes& with) {
+        const patcher::Outcome outcome = patcher::applyJob(file, with, "");
+        return !outcome.ok && outcome.rom.empty() && !outcome.text.empty();
+    };
+    Bytes damaged = withHeader(from);
+    damaged[core::kCopierHeader + from.size() / 2] ^= 1;
+    check(refused(damaged, patch), "one changed byte behind the header is refused");
+    check(refused(withHeader(damaged), patch), "two headers are refused");
+    Bytes behind = from;
+    behind.resize(from.size() + core::kCopierHeader, 0xAA);
+    check(refused(behind, patch), "512 bytes behind the image are no header");
+    Bytes shorter = withHeader(from);
+    shorter.erase(shorter.begin());
+    check(refused(shorter, patch), "nor are 511 in front");
+    // a patch for the whole file with the header: it is applied to exactly that
+    const Bytes headered = withHeader(from);
+    Bytes changed = headered;
+    changed[0x40] ^= 0xFF;
+    changed[core::kCopierHeader + 0x40] ^= 0xFF;
+    const Bytes whole = core::makePatch(headered, changed);
+    const patcher::PatchInfo about = patcher::inspectPatch(whole, "");
+    const patcher::Outcome outcome = patcher::applyJob(headered, whole, "");
+    check(outcome.ok && outcome.rom == changed && !patcher::inspectRom(headered, whole, about).hasCopierHeader, "a patch made for the file with the header keeps the header");
+    check(refused(from, whole), "and refuses the image without it");
+    check(patcher::inspectRom(withHeader(outcome.rom), whole, about).mark == patcher::Mark::Bad, "a patched file is not patched again");
+}
+
 // A folder of its own for one check, gone when the check ends.
 class ScratchFolder {
 public:
@@ -458,6 +488,7 @@ void checkVerdicts(const Bytes& from) {
     check(rom.mark == patcher::Mark::Good && rom.hasCopierHeader, "a ROM with the 512 byte copier header is recognised: " + rom.text);
     outcome = patcher::applyJob(headered, bps, "");
     check(outcome.ok && outcome.rom == to, "a ROM with copier header gives the same target, without the header");
+    checkCopierHeader(from, bps, info);
 
     // wrong version: another image of the same size
     const Bytes other = makeImage(555);
@@ -972,9 +1003,12 @@ void checkDeposit(const Bytes& from) {
     fs::create_directories(scratch.path() / "empty");
     check(patcher::depositFolder((scratch.path() / "empty").string()) == (scratch.path() / "empty").string(), "an empty folder is taken as it is");
     check(patcher::depositFolder((scratch.path() / "new").string()) == (scratch.path() / "new").string(), "so is one that is not there yet");
-    scratch.put("game.sfc", from);
+    // alone in its folder: which of several strangers is named depends on the order the system lists them in
+    const fs::path beside = scratch.path() / "beside";
+    fs::create_directories(beside);
+    scratch.put("beside/game.sfc", from);
     package.version = "0.3";
-    check(!patcher::depositPatch(scratch.text(), later, package, file, problem) && problem.find("game.sfc") != std::string::npos && !fs::exists(scratch.path() / "clouds-0.3.bps") && !fs::exists(scratch.path() / patcher::kListFile), "nothing is put beside a game: " + problem);
+    check(!patcher::depositPatch(beside.string(), later, package, file, problem) && problem.find("game.sfc") != std::string::npos && files(beside.string()) == "" && std::distance(fs::directory_iterator(beside), fs::directory_iterator()) == 1, "nothing is put beside a game: " + problem);
     check(!patcher::depositPatch((scratch.path() / "a" / "b").string(), later, package, file, problem) && !problem.empty() && !fs::exists(scratch.path() / "a"), "a folder in a folder that is not there is refused: " + problem);
 }
 
@@ -1172,7 +1206,7 @@ void checkRealImage(const std::string& path) {
         check(false, "the real image can be read: " + problem);
         return;
     }
-    check(core::crc32(from) == core::kOriginalChecksum, "the image is the original");
+    check(core::crc32(from) == core::kOriginalChecksum || core::crc32(from) == core::kStandaloneOriginalChecksum, "the image is one of the originals");
     size_t bestLength = 0;
     const size_t bestAt = freeSpace(from, bestLength);
     constexpr size_t kLevel = 3000, kOld = 0x1C0000;
@@ -1192,6 +1226,8 @@ void checkRealImage(const std::string& path) {
     const Bytes headered = withHeader(from);
     patcher::PatchInfo info = patcher::inspectPatch(patch, "");
     check(patcher::inspectRom(from, patch, info).mark == patcher::Mark::Good && patcher::inspectRom(headered, patch, info).hasCopierHeader, "real image: ROM recognised with and without header");
+    check(patcher::applyJob(headered, patch, "").rom == to && core::cartridgeImage(headered) == from && core::cartridgeImage(from) == from, "real image: the same result from a file with the header");
+    check(core::cartridgeImage(withHeader(to)) == to, "real image: an edited game is found behind the header by its own checksum");
     patcher::PatchInfo plain = patcher::inspectPatch(Bytes{'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 1, 'E', 'O', 'F'}, "");
     check(patcher::inspectRom(from, Bytes{'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 1, 'E', 'O', 'F'}, plain).mark == patcher::Mark::Good, "real image: IPS on the original has a tick");
 }

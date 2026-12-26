@@ -23,6 +23,13 @@ constexpr size_t kLargestImage = 0x800000;
 // Bytes an old copier put in front of an image.
 constexpr size_t kCopierHeader = 512;
 
+// The cartridge image in a file. The bytes of an old copier are passed over only when the length of the file speaks for
+// them and what lies behind is the image with the wanted checksum. Every other file is taken as it is.
+std::vector<uint8_t> cartridgeImage(std::vector<uint8_t> file, uint32_t wanted);
+// The same without a wanted checksum: behind the bytes lies one of the originals above, or an image whose own header is
+// in order where that of the whole file is not.
+std::vector<uint8_t> cartridgeImage(std::vector<uint8_t> file);
+
 // The kinds of patch file told apart by their first bytes.
 enum class PatchFormat { None, Ips, Bps, Ups, Xdelta };
 PatchFormat patchFormat(const std::vector<uint8_t>& patch);
