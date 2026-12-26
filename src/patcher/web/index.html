@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>Patchworks by rommm.com</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app">
+  <section class="list" id="list" hidden>
+    <h2 class="title" id="listTitle"></h2>
+    <p class="message" id="listMessage" hidden></p>
+    <div class="rows" id="rows" role="radiogroup" aria-labelledby="listTitle"></div>
+  </section>
+  <div class="job" id="job">
+    <button type="button" class="card" id="patchCard">
+      <svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path id="puzzle" d="M20.5 11H19V7a2 2 0 0 0-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4a2 2 0 0 0-2 2v3.8h1.5a2.7 2.7 0 0 1 0 5.4H2V20a2 2 0 0 0 2 2h3.8v-1.5a2.7 2.7 0 0 1 5.4 0V22H17a2 2 0 0 0 2-2v-4h1.5a2.5 2.5 0 0 0 0-5Z"/></svg>
+      <span class="body">
+        <span class="head"><span class="title" id="patchTitle"></span><span class="status" id="patchStatus"></span><svg class="mark" id="patchMark" viewBox="0 0 24 24" aria-hidden="true"></svg></span>
+        <span class="detail" id="patchDetail"></span>
+        <span class="advice" id="patchAdvice"></span>
+      </span>
+    </button>
+    <button type="button" class="card" id="romCard">
+      <svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15h18v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4Zm1.6-2 2.2-7.2A2 2 0 0 1 8.7 4.4h6.6a2 2 0 0 1 1.9 1.4L19.4 13H4.6ZM17 18a1 1 0 1 0 0 .01Z"/></svg>
+      <span class="body">
+        <span class="head"><span class="title" id="romTitle"></span><span class="status" id="romStatus"></span><svg class="mark" id="romMark" viewBox="0 0 24 24" aria-hidden="true"></svg></span>
+        <span class="detail" id="romDetail"></span>
+        <span class="advice" id="romAdvice"></span>
+      </span>
+    </button>
+    <section class="package" id="package" hidden>
+      <img id="previewImage" alt="" hidden>
+      <div class="texts">
+        <p class="name" id="packageName"></p>
+        <p class="meta" id="packageMeta"></p>
+        <p class="text" id="packageText"></p>
+      </div>
+    </section>
+    <p class="message" id="message" role="status" aria-live="polite" hidden></p>
+    <button type="button" class="apply" id="apply" disabled></button>
+    <input type="file" id="patchInput" accept=".ips,.bps" hidden>
+    <input type="file" id="romInput" hidden>
+  </div>
+</main>
+<template id="rowTemplate">
+  <label class="row" aria-busy="true">
+    <input type="radio" name="listed" disabled>
+    <span class="thumb"><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><use href="#puzzle"/></svg></span>
+    <span class="body"><span class="name"></span><span class="line"></span></span>
+  </label>
+</template>
+<script src="patchwerk.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

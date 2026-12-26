@@ -1,0 +1,26 @@
+1 ICON "@ICON@"
+1 24 "patchwerk.manifest"
+
+1 VERSIONINFO
+FILEVERSION @VERSION_COMMAS@
+PRODUCTVERSION @VERSION_COMMAS@
+FILEOS 0x4
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "000004B0"
+        BEGIN
+            VALUE "FileDescription", "Patchworks by rommm.com"
+            VALUE "ProductName", "Patchworks by rommm.com"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "ProductVersion", "@VERSION@"
+            VALUE "InternalName", "Patchworks"
+            VALUE "OriginalFilename", "Patchworks.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0000, 0x04B0
+    END
+END
