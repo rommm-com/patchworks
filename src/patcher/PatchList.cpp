@@ -22,7 +22,12 @@ constexpr int kListVersion = 1;
 constexpr char kVersionField[] = "patchwerk-list";
 constexpr char kPatchesField[] = "patches";
 constexpr char kAddressField[] = "address";
+constexpr char kPictureField[] = "picture";
 constexpr char kPatchEnding[] = ".bps";
+constexpr std::array<std::string_view, 3> kPictureEndings = {".png", ".jpg", ".jpeg"};
+constexpr std::array<uint8_t, 8> kPngStart = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+constexpr std::string_view kPngEnd = "IEND";
+constexpr size_t kPngChunkFrame = 12;       // length, name and check sum around the data of a chunk
 constexpr size_t kLongestName = 255;        // no usual file system takes a longer one
 constexpr size_t kBpsSumBytes = 4;
 constexpr char kBetween[] = " \xC2\xB7 ";
@@ -129,7 +134,61 @@ bool ownNetwork(const std::string& host) {
     return a == 10 || a == 127 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b < 128);
 }
 
+// A name without any folder that every system can store.
+bool plainName(const std::string& file) {
+    if (file.empty() || file.size() > kLongestName || file[0] == '.' || validUtf8(file) != file) return false;
+    return std::ranges::none_of(file, [](unsigned char c) { return c < 0x20 || c == 0x7F || c == '/' || c == '\\' || c == ':'; });
+}
+
+// Whether the chunks of a PNG file lead to its end chunk, and that one to the end of the file.
+bool wholePng(const std::vector<uint8_t>& bytes) {
+    if (bytes.size() < kPngStart.size() || !std::equal(kPngStart.begin(), kPngStart.end(), bytes.begin())) return false;
+    for (size_t at = kPngStart.size(); bytes.size() - at >= kPngChunkFrame;) {
+        const size_t length = (size_t{bytes[at]} << 24) | (size_t{bytes[at + 1]} << 16) | (size_t{bytes[at + 2]} << 8) | bytes[at + 3];
+        if (length > bytes.size() - at - kPngChunkFrame) return false;
+        const bool last = std::equal(kPngEnd.begin(), kPngEnd.end(), bytes.begin() + static_cast<std::ptrdiff_t>(at + 4));
+        at += kPngChunkFrame + length;
+        if (last) return at == bytes.size();
+    }
+    return false;
+}
+
+bool wholeJpeg(const std::vector<uint8_t>& bytes) {
+    const size_t size = bytes.size();
+    return size > 5 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF && bytes[size - 2] == 0xFF && bytes[size - 1] == 0xD9;
+}
+
+// Reads size and check sum of a line. False when one of them is wrong.
+bool readMeasures(const Json& line, uintmax_t most, uint64_t& size, uint32_t& checksum) {
+    const double written = line["size"].asNumber(-1.0);
+    if (written < 0.0 || written > static_cast<double>(most) || written != std::floor(written)) return false;
+    size = static_cast<uint64_t>(written);
+    return parseChecksum(line["crc32"].text(), checksum);
+}
+
+Json measures(const std::string& file, uint64_t size, uint32_t checksum) {
+    return Json::object({{"file", file}, {"size", static_cast<double>(size)}, {"crc32", checksumText(checksum)}});
+}
+
+std::string addressOf(const std::string& folderAddress, const std::string& file, uint32_t checksum) {
+    constexpr char kDigits[] = "0123456789ABCDEF";
+    std::string address = folderAddress;
+    for (const unsigned char letter : file) {
+        if (letter < 0x80 && (std::isalnum(letter) || letter == '-' || letter == '.' || letter == '_' || letter == '~')) address += static_cast<char>(letter);
+        else address += {'%', kDigits[letter >> 4], kDigits[letter & 15]};
+    }
+    return address + "?" + checksumText(checksum);
+}
+
 } // namespace
+
+std::string pictureEnding(const std::vector<uint8_t>& bytes) {
+    return wholePng(bytes) ? "png" : wholeJpeg(bytes) ? "jpg" : "";
+}
+
+bool plainPictureName(const std::string& file) {
+    return plainName(file) && std::ranges::any_of(kPictureEndings, [name = lower(file)](std::string_view ending) { return name.ends_with(ending); });
+}
 
 uint32_t listChecksum(const std::vector<uint8_t>& patch) {
     const bool sumAtEnd = core::patchFormat(patch) == core::PatchFormat::Bps && patch.size() > kBpsSumBytes;
@@ -137,13 +196,11 @@ uint32_t listChecksum(const std::vector<uint8_t>& patch) {
 }
 
 ListEntry listEntry(const std::string& file, const std::vector<uint8_t>& patch) {
-    return {file, patch.size(), listChecksum(patch)};
+    return {file, patch.size(), listChecksum(patch), {}};
 }
 
 bool plainPatchName(const std::string& file) {
-    if (file.empty() || file.size() > kLongestName || file[0] == '.' || validUtf8(file) != file) return false;
-    if (std::ranges::any_of(file, [](unsigned char c) { return c < 0x20 || c == 0x7F || c == '/' || c == '\\' || c == ':'; })) return false;
-    return lower(file).ends_with(kPatchEnding);
+    return plainName(file) && lower(file).ends_with(kPatchEnding);
 }
 
 std::string listText(const PatchList& list) {
@@ -153,7 +210,9 @@ std::string listText(const PatchList& list) {
     for (size_t k = 0; k < list.entries.size(); ++k) {
         const ListEntry& entry = list.entries[k];
         text += k == 0 ? "\n  " : ",\n  ";
-        text += Json::object({{"file", entry.file}, {"size", static_cast<double>(entry.size)}, {"crc32", checksumText(entry.checksum)}}).dump();
+        Json line = measures(entry.file, entry.size, entry.checksum);
+        if (!entry.picture.file.empty()) line.add(kPictureField, measures(entry.picture.file, entry.picture.size, entry.picture.checksum));
+        text += line.dump();
     }
     return text + "\n]}\n";
 }
@@ -170,11 +229,12 @@ bool parseList(const std::string& text, PatchList& list) {
     for (const Json& line : source[kPatchesField].items()) {
         ListEntry entry;
         entry.file = line["file"].text();
-        const double size = line["size"].asNumber(-1.0);
         if (!plainPatchName(entry.file) || !names.insert(entry.file).second) return false;
-        if (size < 0.0 || size > static_cast<double>(kLargestPatchFile) || size != std::floor(size)) return false;
-        if (!parseChecksum(line["crc32"].text(), entry.checksum)) return false;
-        entry.size = static_cast<uint64_t>(size);
+        if (!readMeasures(line, kLargestPatchFile, entry.size, entry.checksum)) return false;
+        if (line.has(kPictureField)) {
+            entry.picture.file = line[kPictureField]["file"].text();
+            if (!plainPictureName(entry.picture.file) || !readMeasures(line[kPictureField], kLargestPictureFile, entry.picture.size, entry.picture.checksum)) return false;
+        }
         found.push_back(std::move(entry));
     }
     list.entries = std::move(found);
@@ -275,13 +335,11 @@ std::string listAddress(const std::string& typed) {
 }
 
 std::string listedAddress(const std::string& folderAddress, const ListEntry& entry) {
-    constexpr char kDigits[] = "0123456789ABCDEF";
-    std::string address = folderAddress;
-    for (const unsigned char letter : entry.file) {
-        if (letter < 0x80 && (std::isalnum(letter) || letter == '-' || letter == '.' || letter == '_' || letter == '~')) address += static_cast<char>(letter);
-        else address += {'%', kDigits[letter >> 4], kDigits[letter & 15]};
-    }
-    return address + "?" + checksumText(entry.checksum);
+    return addressOf(folderAddress, entry.file, entry.checksum);
+}
+
+std::string listedAddress(const std::string& folderAddress, const PictureEntry& picture) {
+    return addressOf(folderAddress, picture.file, picture.checksum);
 }
 
 std::string fetchList(const std::string& folderAddress, const Fetch& fetch, std::vector<ListEntry>& entries) {
@@ -300,6 +358,11 @@ ListedPatch fetchListed(const std::string& folderAddress, const ListEntry& entry
     const int status = fetch(listedAddress(folderAddress, entry), entry.size, bytes);
     ListedPatch patch = checkListed(entry, status == kFetched ? &bytes : nullptr);
     if (status == 0) patch.problem = tr("Nicht erreichbar");
+    if (patch.mark == Mark::Bad || entry.picture.file.empty()) return patch;
+    // Without its picture a patch is as good as ever.
+    const PictureEntry& wanted = entry.picture;
+    if (fetch(listedAddress(folderAddress, wanted), wanted.size, bytes) != kFetched || bytes.size() != wanted.size) return patch;
+    if (core::crc32(bytes.data(), bytes.size()) == wanted.checksum && !pictureEnding(bytes).empty()) patch.picture = std::move(bytes);
     return patch;
 }
 

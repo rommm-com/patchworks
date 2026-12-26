@@ -39,18 +39,21 @@ EMSCRIPTEN_KEEPALIVE void pw_language(const char* code) {
     i18n::setCurrent(i18n::fromCode(code != nullptr ? code : "en", i18n::Language::English));
 }
 
-// 0 Patch, 1 ROM, 2 Apply, 3 Drop, 4 Done, 5 Save, 6 Patches, 7 No patches, 8 Bad list
+// 0 Patch, 1 ROM, 2 Apply, 3 Drop, 4 Done, 5 Save, 6 Patches, 7 No patches, 8 Bad list, 9 Save picture
 EMSCRIPTEN_KEEPALIVE const char* pw_label(int which) {
     using patcher::Label;
-    static constexpr Label labels[] = {Label::Patch, Label::Rom, Label::Apply, Label::Drop, Label::Done, Label::Save, Label::Patches, Label::NoPatches, Label::BadList};
+    static constexpr Label labels[] = {Label::Patch, Label::Rom, Label::Apply, Label::Drop, Label::Done, Label::Save, Label::Patches, Label::NoPatches, Label::BadList, Label::SavePicture};
     return which >= 0 && which < static_cast<int>(std::size(labels)) ? patcher::label(labels[which]) : "";
 }
 
-// The files a list names, each with its address beside the list, as JSON; null when the text is no list.
+// The files a list names, each with its address beside the list and that of its picture, as JSON; null when the text is no list.
 EMSCRIPTEN_KEEPALIVE const char* pw_list(const char* text) {
     if (!patcher::parseList(text != nullptr ? text : "", gPatches)) return "null";
     Json list = Json::array();
-    for (const patcher::ListEntry& entry : gPatches.entries) list.push(Json::object({{"file", entry.file}, {"address", patcher::listedAddress("", entry)}}));
+    for (const patcher::ListEntry& entry : gPatches.entries) {
+        const std::string picture = entry.picture.file.empty() ? std::string() : patcher::listedAddress("", entry.picture);
+        list.push(Json::object({{"file", entry.file}, {"address", patcher::listedAddress("", entry)}, {"picture", picture}}));
+    }
     gList = list.dump();
     return gList.c_str();
 }
@@ -67,6 +70,13 @@ EMSCRIPTEN_KEEPALIVE const char* pw_listed(size_t which, const uint8_t* data, si
 // 1 when the first bytes are those of a patch file
 EMSCRIPTEN_KEEPALIVE int pw_kind(const uint8_t* head, size_t size) {
     return patcher::looksLikePatch(bytesOf(head, size)) ? 1 : 0;
+}
+
+// "png" or "jpg" when the bytes are a whole picture that may go beside a game, else nothing.
+EMSCRIPTEN_KEEPALIVE const char* pw_picture(const uint8_t* data, size_t size) {
+    static std::string ending;
+    ending = size <= patcher::kLargestPictureFile ? patcher::pictureEnding(bytesOf(data, size)) : std::string();
+    return ending.c_str();
 }
 
 // The verdicts about both files as JSON. A file of size 0 is not there yet.

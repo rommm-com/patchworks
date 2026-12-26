@@ -3,7 +3,7 @@
 
 Usage: patcher_rom_guard.py <crc32 of the games, hex, with commas> <allow large patches: 0|1> <largest patch bytes> <folder|zip|file>
 Looks at the ending, at the checksum of the games (with and without copier header), at the header of a game image and
-into archives. Where a list of patches lies, only the list and BPS patches may lie.
+into archives. Where a list of patches lies, only the list, BPS patches, whole pictures and ASM notes may lie.
 """
 import io
 import json
@@ -19,7 +19,10 @@ GBA_FIXED, GBA_FIXED_AT, GBA_CHECKED, GBA_COMPLEMENT = 0x96, 0xB2, range(0xA0, 0
 SMALLEST_GAME = 0x40000
 ENDINGS = {".sfc", ".smc", ".fig", ".swc", ".rom", ".bin", ".gd3", ".nes", ".unf", ".unif", ".fds", ".gba", ".agb"}
 PATCH_ENDINGS = (".ips", ".bps")
+PICTURE_ENDINGS = (".png", ".jpg", ".jpeg")
+PNG_START, PNG_FRAME = b"\x89PNG\r\n\x1a\n", 12
 LIST_FOLDER, LIST_FILE = "patches", "index.json"
+NOTES_ENDING, NOTES_START = " - ASM notes.txt", "ASM notes: "
 SYSTEM_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 BPS_FOOTER = 12
 
@@ -93,14 +96,38 @@ def brings_game(data):
         return False
 
 
-def beside_list(name):
+def whole_picture(data):
+    """A PNG or JPEG file with nothing behind its end."""
+    if data.startswith(b"\xFF\xD8\xFF"):
+        return data.endswith(b"\xFF\xD9")
+    at = len(PNG_START)
+    while data.startswith(PNG_START) and at + PNG_FRAME <= len(data):
+        last = data[at + 4:at + 8] == b"IEND"
+        at += PNG_FRAME + int.from_bytes(data[at:at + 4], "big")
+        if last:
+            return at == len(data)
+    return False
+
+
+def is_notes(plain, data):
+    """The text beside a patch that says what it changes. A game never reads as text."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return plain.endswith(NOTES_ENDING) and text.startswith(NOTES_START) and all(letter >= " " or letter in "\t\r\n" for letter in text)
+
+
+def beside_list(name, data):
     """What must not lie in a folder of patches to choose from."""
     parts = name.replace("\\", "/").split("/")
     if LIST_FOLDER not in parts[:-1]:
         return False
     inside = parts[parts.index(LIST_FOLDER) + 1:]
     plain = inside[-1]
-    return len(inside) > 1 or not (plain == LIST_FILE or plain.lower().endswith(".bps") or plain in SYSTEM_FILES or plain.startswith("._"))
+    allowed = plain == LIST_FILE or plain in SYSTEM_FILES or plain.startswith("._") or plain.lower().endswith(".bps")
+    picture = plain.lower().endswith(PICTURE_ENDINGS) and whole_picture(data)
+    return len(inside) > 1 or not (allowed or picture or is_notes(plain, data))
 
 
 def names_other_files(data):
@@ -124,7 +151,7 @@ def problems_of(name, data, games, allow_large, largest):
         found.append("%s: a patch that brings the whole game along" % name)
     if ending in PATCH_ENDINGS and len(data) >= largest and not allow_large:
         found.append("%s: a patch of %d bytes or more" % (name, largest))
-    if beside_list(name):
+    if beside_list(name, data):
         found.append("%s: does not belong among the patches" % name)
     if name.replace("\\", "/").endswith(LIST_FOLDER + "/" + LIST_FILE) and names_other_files(data):
         found.append("%s: names something else than patches" % name)

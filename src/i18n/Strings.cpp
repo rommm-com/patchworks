@@ -7,6 +7,7 @@ namespace {
 
 const Entry kEntries[] = {
     {{"Abbrechen", "Cancel", "Cancelar", "Annuler", "Cancelar"}},
+    {{"Die ASM-Beschreibung lässt sich nicht schreiben.", "The ASM notes cannot be written.", "Las notas ASM no se pueden escribir.", "Les notes ASM ne peuvent pas être écrites.", "As notas ASM não podem ser gravadas."}},
     {{"Fertig", "Done", "Listo", "Terminé", "Pronto"}},
     {{"Ausschneiden", "Cut", "Cortar", "Couper", "Recortar"}},
     {{"Kopieren", "Copy", "Copiar", "Copier", "Copiar"}},
@@ -84,6 +85,10 @@ const Entry kEntries[] = {
     {{"Name fehlt", "Name missing", "Falta el nombre", "Nom manquant", "Falta o nome"}},
     {{"Version gibt es schon", "This version exists already", "Esta versión ya existe", "Cette version existe déjà", "Esta versão já existe"}},
     {{"Frei ist", "Next is", "Sigue la", "La suivante est la", "A próxima é a"}},
+    {{"Bild mitspeichern", "Save the picture too", "Guardar también la imagen", "Enregistrer aussi l’image", "Salvar também a imagem"}},
+    {{"Bild gibt es schon", "Picture exists already", "La imagen ya existe", "L’image existe déjà", "A imagem já existe"}},
+    {{"Bild nicht gespeichert", "Picture not saved", "Imagen no guardada", "Image non enregistrée", "Imagem não guardada"}},
+    {{"Bild speichern", "Save picture", "Guardar imagen", "Enregistrer l’image", "Salvar imagem"}},
 };
 
 } // namespace

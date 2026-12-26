@@ -150,6 +150,14 @@ def main():
         code, text = guard(pack(folder, work / "good.zip"))
         check(code == 0, "and its archive " + text)
         check(run(packer, "--list", work / "nowhere")[0] == 1, "a folder that is not there is reported")
+        said = "ASM notes: Clouds 1.0\n\nIn short      1 hijack, über alles\n".encode()
+        (folder / "clouds-1.0 - ASM notes.txt").write_bytes(said)
+        code, text = run(packer, "--list", folder)
+        check(code == 0 and index.read_bytes() == plain, "the notes of a patch may lie beside it, and the list stays as it was " + text.replace("\n", " | "))
+        code, text = guard(folder)
+        check(code == 0, "the guard knows them " + text)
+        code, text = guard(pack(folder, work / "described.zip"))
+        check(code == 0, "in an archive too " + text)
 
         # Whatever a game is called and wherever it hides, neither the list nor a package takes it.
         before = index.read_bytes() if index.exists() else b""
@@ -160,6 +168,7 @@ def main():
             "game.sfc": snes(3), "game.nes": nes(4), "game.gba": gba(5), "game.txt": snes(3), "notes.txt": nes(4), "picture.png": gba(5),
             "game.bps": snes(3), "nes.bps": nes(4), "gba.bps": gba(5), "headered.bps": bytes(512) + snes(3), "more.zip": nested.read_bytes(),
             "whole.bps": bps(bytes(64), snes(3)), "whole-nes.bps": bps(b"", nes(4)),
+            "game - ASM notes.txt": snes(3), "behind - ASM notes.txt": said + snes(3), "readme.txt": said,
         }
         for name, data in hidden.items():
             (folder / name).write_bytes(data)
@@ -171,6 +180,28 @@ def main():
             check(code == 1 and name in text, f"{name}: the guard finds it in the archive")
             (folder / name).unlink()
         check(guard(folder)[0] == 0 and run(packer, "--list", folder)[0] == 0, "without them the folder is fine again")
+
+        # The picture of a patch may lie beside it and goes beside the game.
+        cover = png(32, 24)
+        (folder / "clouds-1.0.png").write_bytes(cover)
+        code, text = run(packer, "--list", folder)
+        line = next(line for line in json.loads(index.read_text())["patches"] if line["file"] == "clouds-1.0.bps")
+        check(code == 0 and line.get("picture") == {"file": "clouds-1.0.png", "size": len(cover), "crc32": "%08X" % crc(cover)}, f"the list names the picture: {line}")
+        check(guard(folder)[0] == 0 and guard(pack(folder, work / "pictures.zip"))[0] == 0, "the guard lets the picture pass")
+        out = work / "with picture.sfc"
+        code, text = run(patchwerk, work / "clouds.sfc", folder / "clouds-1.0.bps", out)
+        check(code == 0 and out.with_suffix(".png").read_bytes() == cover and "with picture.png" in text, "the picture goes beside the game: " + text.replace("\n", " | "))
+        code, text = run(patchwerk, "--no-picture", work / "clouds.sfc", folder / "clouds-1.0.bps", work / "bare.sfc")
+        check(code == 0 and (work / "bare.sfc").exists() and not (work / "bare.png").exists(), "--no-picture leaves it away")
+        (work / "kept.png").write_bytes(b"mine")
+        code, text = run(patchwerk, "--replace", work / "clouds.sfc", folder / "clouds-1.0.bps", work / "kept.sfc")
+        check(code == 0 and (work / "kept.png").read_bytes() == b"mine" and "kept.png" in text, "a picture that is there stays, even with --replace: " + text.replace("\n", " | "))
+        for what, data in (("a game behind a picture", cover + snes(3)), ("a text", b"hello")):
+            (folder / "bubbles-0.4.jpg").write_bytes(data)
+            check(run(packer, "--list", folder)[0] == 1 and guard(folder)[0] == 1, f"{what} is not taken for a picture")
+            (folder / "bubbles-0.4.jpg").unlink()
+        (folder / "clouds-1.0.png").unlink()
+        run(packer, "--list", folder)
 
         # A folder of the app itself may hold other files, but no patch folder.
         app = work / "package"

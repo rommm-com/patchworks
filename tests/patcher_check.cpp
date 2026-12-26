@@ -478,6 +478,7 @@ void checkIpsPlace() {
     Bytes grown = intoFreeSpace(nes);
     grown.resize(0x80010, 0xFF);
     check(gives(nes, makeIps(nes, grown), grown), "IPS for the NES: a larger game has the right length");
+    check(!core::ipsProvesGame(nes, makeIps(nes, grown)), "IPS for the NES: nothing shows whether it is for this game");
     Bytes gba = withFreeSpace(makeImage(22, 0x80000));
     gba[3] = 0xEA;
     gba[0xB2] = 0x96;
@@ -490,6 +491,9 @@ void checkIpsPlace() {
         const Bytes summed = withOwnChecksum(intoFreeSpace(snes));
         check(gives(snes, makeIps(snes, summed), summed), name + "made without a header, the game with its checksum");
         check(gives(snes, makeIps(withHeader(snes), withHeader(summed)), summed), name + "made with a header, the game with its checksum");
+        const Bytes other = withOwnChecksum(withFreeSpace(makeImage(24, size)));
+        check(core::ipsProvesGame(snes, makeIps(snes, summed)) && core::ipsProvesGame(snes, makeIps(withHeader(snes), withHeader(summed))), name + "the checksum shows that it is for this game");
+        check(!core::ipsProvesGame(other, makeIps(snes, summed)) && !core::ipsProvesGame(other, makeIps(withHeader(snes), withHeader(summed))), name + "and that it is not for another one");
         Bytes few = snes;
         few[0x1234] ^= 0x55;
         few = withOwnChecksum(few);
@@ -499,6 +503,7 @@ void checkIpsPlace() {
         longer.resize(size * 2, 0);
         longer.back() = 1;
         check(gives(snes, makeIps(snes, longer), longer), name + "made without a header, the game grows");
+        check(!core::ipsProvesGame(snes, makeIps(snes, longer)), name + "a new length says where the patch belongs, not to which game");
         check(gives(snes, makeIps(withHeader(snes), withHeader(longer)), longer), name + "made with a header, the game grows");
         // nothing tells it: the patch is taken by its word, and the person hears of it
         const Bytes silent = intoFreeSpace(snes);
@@ -693,20 +698,20 @@ void checkFiles(const Bytes& from) {
     const std::string target = (folder / "out.sfc").string();
 
     patcher::Outcome outcome;
-    check(patcher::patchFiles(rom, patch, target, false, outcome) && fs::exists(target), "a patched file is written: " + outcome.text);
+    check(patcher::patchFiles(rom, patch, target, false, true, outcome) && fs::exists(target), "a patched file is written: " + outcome.text);
     Bytes written;
     std::string problem;
     check(patcher::readWhole(target, patcher::kLargestRomFile, written, problem) && written == to, "the written file is the target");
     Bytes unchanged;
     patcher::readWhole(rom, patcher::kLargestRomFile, unchanged, problem);
     check(unchanged == from, "the ROM file is unchanged");
-    check(!patcher::patchFiles(rom, patch, target, false, outcome) && !outcome.text.empty(), "an existing target is not replaced: " + outcome.text);
-    check(!patcher::patchFiles(rom, patch, rom, true, outcome), "the ROM itself is never the target, even with replace: " + outcome.text);
-    check(!patcher::patchFiles(rom, patch, patch, true, outcome), "the patch itself is never the target: " + outcome.text);
+    check(!patcher::patchFiles(rom, patch, target, false, true, outcome) && !outcome.text.empty(), "an existing target is not replaced: " + outcome.text);
+    check(!patcher::patchFiles(rom, patch, rom, true, true, outcome), "the ROM itself is never the target, even with replace: " + outcome.text);
+    check(!patcher::patchFiles(rom, patch, patch, true, true, outcome), "the patch itself is never the target: " + outcome.text);
     Bytes afterwards;
     patcher::readWhole(rom, patcher::kLargestRomFile, afterwards, problem);
     check(afterwards == from, "the ROM is still whole after the refusals");
-    check(patcher::patchFiles(rom, patch, target, true, outcome), "with replace an earlier result is replaced: " + outcome.text);
+    check(patcher::patchFiles(rom, patch, target, true, true, outcome), "with replace an earlier result is replaced: " + outcome.text);
     bool leftover = false;
     for (const auto& entry : fs::directory_iterator(folder)) leftover = leftover || entry.path().extension().string().rfind(".part", 0) == 0;
     check(!leftover, "no temporary file stays behind");
@@ -714,14 +719,14 @@ void checkFiles(const Bytes& from) {
     patcher::PatchFile inMemory;
     inMemory.bytes = core::makePatch(from, to);
     const std::string second = (folder / "second.sfc").string();
-    check(patcher::patchWith(inMemory, rom, second, false, {}, outcome) && scratch.get("second.sfc") == to, "a patch in memory makes the same file: " + outcome.text);
-    check(!patcher::patchWith(inMemory, rom, rom, true, {}, outcome) && !patcher::patchWith(inMemory, rom, patch, true, {patch}, outcome) && scratch.get("rom.sfc") == from, "and neither ROM nor a forbidden file is ever its target: " + outcome.text);
+    check(patcher::patchWith(inMemory, rom, second, false, {}, true, outcome) && scratch.get("second.sfc") == to, "a patch in memory makes the same file: " + outcome.text);
+    check(!patcher::patchWith(inMemory, rom, rom, true, {}, true, outcome) && !patcher::patchWith(inMemory, rom, patch, true, {patch}, true, outcome) && scratch.get("rom.sfc") == from, "and neither ROM nor a forbidden file is ever its target: " + outcome.text);
 
     const std::string other = (folder / "other.sfc").string();
     const std::string broken = write("broken.bps", Bytes{'B', 'P', 'S', '1', 1});
-    check(!patcher::patchFiles(rom, broken, other, false, outcome) && !fs::exists(other), "a refused job writes no file: " + outcome.text);
-    check(!patcher::patchFiles((folder / "missing.sfc").string(), patch, other, false, outcome) && !fs::exists(other), "a missing ROM is reported: " + outcome.text);
-    check(!patcher::patchFiles(folder.string(), patch, other, false, outcome), "a folder as ROM is reported: " + outcome.text);
+    check(!patcher::patchFiles(rom, broken, other, false, true, outcome) && !fs::exists(other), "a refused job writes no file: " + outcome.text);
+    check(!patcher::patchFiles((folder / "missing.sfc").string(), patch, other, false, true, outcome) && !fs::exists(other), "a missing ROM is reported: " + outcome.text);
+    check(!patcher::patchFiles(folder.string(), patch, other, false, true, outcome), "a folder as ROM is reported: " + outcome.text);
 
     const fs::path pack = folder / "pack";
     fs::create_directories(pack);
@@ -894,6 +899,113 @@ void checkList(const Bytes& from) {
     check(patcher::fetchListed(folder, entries[1], fetch).problem == patcher::checkListed(entries[1], nullptr).problem, "a file that is not there is missing: " + patcher::fetchListed(folder, entries[1], fetch).problem);
 }
 
+// The picture beside a patch goes beside the new game, and never over anything.
+void checkPicture(const Bytes& from) {
+    const ScratchFolder scratch("picture");
+    const fs::path& folder = scratch.path();
+    Bytes to = from;
+    to[0x100] ^= 0xFF;
+    const Bytes png = previewPng(64, 36), otherPng = previewPng(8, 8), jpg = {0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9};
+    check(patcher::pictureEnding(png) == "png" && patcher::pictureEnding(jpg) == "jpg", "both kinds of pictures are known by their bytes");
+    Bytes longer = png, cut = png, swollen = png;
+    longer.push_back(0);
+    cut.resize(cut.size() - 5);
+    swollen[8] = 0xFF;
+    for (const Bytes& bad : {Bytes(), Bytes(png.begin(), png.begin() + 8), longer, cut, swollen, Bytes(jpg.begin(), jpg.end() - 1), Bytes(jpg.begin(), jpg.begin() + 3), from}) {
+        check(patcher::pictureEnding(bad).empty(), "no whole picture: " + std::to_string(bad.size()) + " bytes");
+    }
+    Bytes withGame = png;
+    withGame.insert(withGame.end(), from.begin(), from.end());
+    check(patcher::pictureEnding(withGame).empty(), "a picture with a game behind it is none");
+    check(patcher::plainPictureName("a b.PNG") && patcher::plainPictureName("a.jpeg") && !patcher::plainPictureName("../a.png") && !patcher::plainPictureName("a.gif") && !patcher::plainPictureName(".png"), "names of pictures");
+
+    const std::string rom = scratch.put("rom.sfc", from), patch = scratch.put("World 1 v1.0.bps", core::makePatch(from, to));
+    fs::create_directories(folder / "games");
+    const std::string game = (folder / "games" / "My Game.sfc").string();
+    const auto files = [&] {
+        std::string names;
+        for (const auto& entry : fs::directory_iterator(folder / "games")) names += entry.path().filename().string() + " ";
+        return names;
+    };
+    const auto emptyGames = [&] { for (const auto& entry : fs::directory_iterator(folder / "games")) fs::remove(entry.path()); };
+    patcher::Outcome outcome;
+    check(patcher::patchFiles(rom, patch, game, false, true, outcome) && files() == "My Game.sfc " && outcome.picture.empty() && outcome.pictureProblem.empty(), "without a picture nothing is different: " + files());
+    emptyGames();
+
+    scratch.put("World 1 v1.0.png", png);
+    check(patcher::patchFiles(rom, patch, game, false, true, outcome) && scratch.get("games/My Game.png") == png && scratch.get("games/My Game.sfc") == to, "the picture goes beside the game under its name: " + files());
+    check(patcher::resultText(outcome, game).ends_with("My Game.sfc\nMy Game.png"), "and the window says so: " + patcher::resultText(outcome, game));
+    check(patcher::patchFiles(rom, patch, game, true, true, outcome) && outcome.picture.empty() && outcome.pictureProblem.empty(), "the same picture once more is no trouble");
+    scratch.put("games/My Game.png", otherPng);
+    check(patcher::patchFiles(rom, patch, game, true, true, outcome) && scratch.get("games/My Game.png") == otherPng && outcome.pictureProblem.find("My Game.png") != std::string::npos, "another picture there stays, even when the game is replaced: " + outcome.pictureProblem);
+    emptyGames();
+    fs::create_directories(folder / "games" / "My Game.png");
+    check(patcher::patchFiles(rom, patch, game, false, true, outcome) && !outcome.pictureProblem.empty() && scratch.get("games/My Game.sfc") == to, "what is in the way does the game no harm: " + outcome.pictureProblem);
+    emptyGames();
+    check(patcher::patchFiles(rom, patch, game, false, false, outcome) && files() == "My Game.sfc ", "switched off it stays away: " + files());
+    emptyGames();
+    check(patcher::patchFiles(rom, patch, (folder / "World 1 v1.0.sfc").string(), false, true, outcome) && scratch.get("World 1 v1.0.png") == png && outcome.pictureProblem.empty(), "beside the patch the picture is there already");
+    check(!patcher::patchFiles(patch, patch, game, false, true, outcome) && files().empty(), "a refused job leaves no picture: " + files());
+
+    fs::remove(folder / "World 1 v1.0.png");
+    scratch.put("World 1 v1.0.JPEG", jpg);
+    check(patcher::patchFiles(rom, patch, game, false, true, outcome) && scratch.get("games/My Game.jpg") == jpg, "a JPEG under any spelling goes along: " + files());
+    emptyGames();
+    scratch.put("World 1 v1.0.png", from);
+    check(patcher::patchFiles(rom, patch, game, false, true, outcome) && files().find(".png") == std::string::npos && scratch.get("games/My Game.jpg") == jpg, "a file that only calls itself a picture is passed over: " + files());
+}
+
+// Pictures in a folder of patches: they belong to their patches, and the list names them for those who come over the network.
+void checkListedPictures(const Bytes& from) {
+    const ScratchFolder scratch("listed pictures");
+    const std::string folder = scratch.text();
+    const Bytes png = previewPng(16, 9);
+    scratch.put("clouds-1.0.bps", testPatch(from, changed(from, 31), "Clouds", "1.0"));
+    scratch.put("rain-1.0.bps", testPatch(from, changed(from, 32), "Rain", "1.0"));
+    std::vector<patcher::ListedPatch> patches;
+    std::string problem;
+    check(patcher::writeListFolder(folder, patches, problem) && scratch.get(patcher::kListFile).size() > 0, "a list without pictures " + problem);
+    const Bytes without = scratch.get(patcher::kListFile);
+    check(std::string(without.begin(), without.end()).find("picture") == std::string::npos, "says nothing about pictures");
+    scratch.put("clouds-1.0.PNG", png);
+    check(patcher::depositFolder(folder) == folder, "with a picture it still is a folder of patches");
+    check(patcher::readListFolder(folder, patches, problem) && patches.size() == 2 && patches[0].picture == png && patches[1].picture.empty(), "a picture merely laid there is found");
+    check(patcher::writeListFolder(folder, patches, problem) && patches.size() == 2 && patches[0].entry.picture.file == "clouds-1.0.PNG", "the list names it as it is written: " + problem);
+    const Bytes bytes = scratch.get(patcher::kListFile);
+    const std::string text(bytes.begin(), bytes.end());
+    patcher::PatchList list;
+    check(patcher::parseList(text, list) && patcher::listText(list) == text && list.entries[0].picture.size == png.size(), "and is read back: " + text);
+
+    const std::string address = "https://example.invalid/patches/";
+    std::map<std::string, Bytes> server = {{patcher::listedAddress(address, list.entries[0]), scratch.get("clouds-1.0.bps")}, {patcher::listedAddress(address, list.entries[0].picture), png}};
+    const patcher::Fetch fetch = [&](const std::string& at, uint64_t most, Bytes& got) {
+        got.clear();
+        if (!server.contains(at)) return 404;
+        if (server[at].size() <= most) got = server[at];
+        return 200;
+    };
+    check(patcher::fetchListed(address, list.entries[0], fetch).picture == png, "over the network it comes along");
+    server[patcher::listedAddress(address, list.entries[0].picture)][30] ^= 1;
+    check(can(patcher::fetchListed(address, list.entries[0], fetch)) && patcher::fetchListed(address, list.entries[0], fetch).picture.empty(), "another picture than the list says stays away, the patch is as good as ever");
+    server.erase(patcher::listedAddress(address, list.entries[0].picture));
+    check(can(patcher::fetchListed(address, list.entries[0], fetch)), "so it is when the picture is missing");
+    std::string evil = text;
+    evil.replace(evil.find("clouds-1.0.PNG"), 14, "../../evil.png");
+    check(!patcher::parseList(evil, list), "a picture from another folder makes no list");
+
+    const auto refused = [&](const std::string& what, const std::string& name, const Bytes& content) {
+        scratch.put(name.c_str(), content);
+        std::vector<patcher::ListedPatch> none;
+        check(!patcher::writeListFolder(folder, none, problem) && problem.find(name) != std::string::npos && scratch.get(patcher::kListFile) == bytes, what + " is refused: " + problem);
+        fs::remove(scratch.path() / name);
+    };
+    refused("a picture without a patch", "alone.png", png);
+    refused("a game that calls itself a picture", "rain-1.0.png", from);
+    Bytes both = png;
+    both.insert(both.end(), from.begin(), from.end());
+    refused("a picture with a game behind it", "rain-1.0.png", both);
+}
+
 void checkListFolder(const Bytes& from) {
     const Bytes other = makeImage(77, 0x200000);
     const Bytes clouds = changed(from, 31), bubbles = changed(other, 32);
@@ -954,6 +1066,10 @@ void checkListFolder(const Bytes& from) {
 
     // no game gets into the folder unseen; the list stays as it was
     const Bytes before = scratch.get(patcher::kListFile);
+    const std::string said = "ASM notes: Clouds 1.1\n\nWritten by    a check, über alles\n";
+    scratch.put("clouds-1.1 - ASM notes.txt", Bytes(said.begin(), said.end()));
+    check(patcher::writeListFolder(folder, patches, problem) && files() == "clouds-1.1.bps bubbles-0.4.bps" && scratch.get(patcher::kListFile) == before && patcher::depositFolder(folder) == folder,
+          "the notes of a patch may lie beside it, and the list does not change " + problem);
     const auto refused = [&](const std::string& what, const std::string& name) {
         std::vector<patcher::ListedPatch> none;
         check(!patcher::writeListFolder(folder, none, problem) && problem.find(name) != std::string::npos && scratch.get(patcher::kListFile) == before, what + " is refused: " + problem);
@@ -963,6 +1079,14 @@ void checkListFolder(const Bytes& from) {
     refused("a ROM", "game.sfc");
     scratch.put("game.txt", from);
     refused("a ROM under another ending", "game.txt");
+    scratch.put("game - ASM notes.txt", from);
+    refused("a ROM under the name of notes", "game - ASM notes.txt");
+    Bytes behind(said.begin(), said.end());
+    behind.insert(behind.end(), from.begin(), from.end());
+    scratch.put("behind - ASM notes.txt", behind);
+    refused("a ROM behind the first words of notes", "behind - ASM notes.txt");
+    scratch.put("readme.txt", Bytes(said.begin(), said.end()));
+    refused("such a text under another name", "readme.txt");
     scratch.put("game.bps", from);
     refused("a ROM with the ending of a patch", "game.bps");
     scratch.put("whole.bps", core::makePatch(Bytes(1024, 0), from));
@@ -1043,9 +1167,12 @@ void checkDeposit(const Bytes& from) {
     package.description = "Clouds over the desert.";
     package.preview = previewPng(64, 48);
     std::string file, problem;
-    check(patcher::depositPatch(folder, plain, package, file, problem) && file == "clouds-0.1.bps" && fs::exists(scratch.path() / "patches" / patcher::kListFile), "a patch goes into a folder that was not there: " + file + problem);
+    const std::string notes = "ASM notes: Clouds 0.1\n\nIn short      1 hijack\n";
+    const Bytes written(notes.begin(), notes.end());
+    check(patcher::depositPatch(folder, plain, package, file, problem, notes) && file == "clouds-0.1.bps" && fs::exists(scratch.path() / "patches" / patcher::kListFile), "a patch goes into a folder that was not there: " + file + problem);
     std::vector<patcher::ListedPatch> patches;
     check(patcher::readListFolder(folder, patches, problem) && patches.size() == 1 && can(patches[0]), "and is in its list");
+    check(problem.empty() && scratch.get("patches/clouds-0.1 - ASM notes.txt") == written, "its notes lie next to it");
     if (patches.size() == 1) {
         const patcher::PatchPackage& read = patches[0].info.package;
         check(read.name == "Clouds" && read.version == "0.1" && read.description == package.description && read.preview == package.preview, "with name, version, description and picture");
@@ -1072,8 +1199,10 @@ void checkDeposit(const Bytes& from) {
     refused("a patch that brings the whole game along", core::makePatch(Bytes(1024, 0), from), "Spiel");
     refused("a damaged patch", Bytes(later.begin(), later.end() - 1), "");
     package.version.clear();
-    check(patcher::depositPatch(folder, later, package, file, problem) && file == "clouds-0.2.bps" && files(folder) == "clouds-0.2.bps clouds-0.1.bps", "without a version it gets the next one, and the newest stands first: " + files(folder) + problem);
+    scratch.put("patches/clouds-0.2 - ASM notes.txt", Bytes(written.begin(), written.end() - 8));       // of a patch that is gone
+    check(patcher::depositPatch(folder, later, package, file, problem, notes) && file == "clouds-0.2.bps" && files(folder) == "clouds-0.2.bps clouds-0.1.bps", "without a version it gets the next one, and the newest stands first: " + files(folder) + problem);
     check(scratch.get("patches/clouds-0.1.bps") == first, "the older one is untouched");
+    check(scratch.get("patches/clouds-0.2 - ASM notes.txt") == written, "notes without a patch give way to those of the new one");
 
     // another name whose file would be called the same
     package.name = "Clo\xCC\x81uds";
@@ -1081,6 +1210,7 @@ void checkDeposit(const Bytes& from) {
     check(!patcher::depositPatch(folder, later, package, file, problem) && problem.find("0.3") != std::string::npos, "a version whose file is there is refused with one that is free: " + problem);
     package.version.clear();
     check(patcher::depositPatch(folder, later, package, file, problem) && file == "clouds-0.3.bps", "and without a version it gets that one: " + file + problem);
+    check(!fs::exists(scratch.path() / "patches" / "clouds-0.3 - ASM notes.txt"), "without notes there is no file for them");
     check(patcher::readListFolder(folder, patches, problem) && patches.size() == 3 && std::ranges::any_of(patches, [](const patcher::ListedPatch& patch) { return patch.info.package.name == "Clóuds"; }), "its name is written with whole letters");
     package.name = "Clouds";
 
@@ -1384,12 +1514,14 @@ int main(int argc, char** argv) {
         checkPackageText();
         checkVerdicts(from);
         checkFiles(from);
+        checkPicture(from);
         checkPalette();
     }
     if (part("lists")) {
         checkOwnBytes(from);
         checkList(from);
         checkListFolder(from);
+        checkListedPictures(from);
         checkDeposit(from);
     }
     if (part("hostile")) checkHostile(makeImage(5, 0x40000));

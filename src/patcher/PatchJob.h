@@ -42,6 +42,8 @@ struct Outcome {
     std::vector<uint8_t> rom;      // the patched image, without copier header
     uint32_t checksum = 0;
     std::string warning;           // why the result may be faulty although it was made; empty when nothing speaks against it
+    std::string picture;           // the picture that was put beside the new game; empty when there is none
+    std::string pictureProblem;    // why it was not; empty when nothing was in the way
 };
 
 // `sidecar` is the text of the file next to an IPS patch, empty when there is none.
@@ -65,7 +67,7 @@ bool looksLikePatch(const std::vector<uint8_t>& head);
 void useSystemLanguage(const std::vector<std::string>& codes);
 
 // Words of the windows, in the current language.
-enum class Label { Patch, Rom, Apply, Drop, Done, Save, Quit, Patches, NoPatches, BadList };
+enum class Label { Patch, Rom, Apply, Drop, Done, Save, Quit, Patches, NoPatches, BadList, WithPicture, SavePicture };
 const char* label(Label which);
 
 } // namespace patcher

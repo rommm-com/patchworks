@@ -17,13 +17,28 @@ constexpr char kListFolder[] = "patches";
 constexpr char kListFile[] = "index.json";
 constexpr size_t kLargestListBytes = 1024 * 1024;
 constexpr uintmax_t kLargestPatchFile = 64 * 1024 * 1024;
+constexpr uintmax_t kLargestPictureFile = 8 * 1024 * 1024;
+
+// The picture that lies beside a patch under the same name, for the game the patch makes.
+struct PictureEntry {
+    std::string file;           // a plain name, empty without a picture
+    uint64_t size = 0;
+    uint32_t checksum = 0;      // CRC-32 of all its bytes
+    bool operator==(const PictureEntry&) const = default;
+};
+// "png" or "jpg" for a whole picture of that kind with nothing behind it, by its bytes; empty for anything else.
+std::string pictureEnding(const std::vector<uint8_t>& bytes);
+// Whether a file is a picture by its name (.png, .jpg, .jpeg), without any folder.
+bool plainPictureName(const std::string& file);
 
 // What a list says about one patch file.
 struct ListEntry {
     std::string file;           // a plain name, never a path
     uint64_t size = 0;
     uint32_t checksum = 0;      // listChecksum of its bytes
-    bool operator==(const ListEntry&) const = default;
+    PictureEntry picture = {};
+    // The same patch, whatever picture goes with it.
+    bool operator==(const ListEntry& other) const { return file == other.file && size == other.size && checksum == other.checksum; }
 };
 
 // A BPS file ends with the CRC-32 of all bytes before it. Taken over the whole file, the CRC-32 of every intact BPS
@@ -49,6 +64,7 @@ struct ListedPatch {
     std::string problem;            // a few words; empty when it can be chosen
     PatchInfo info;
     std::vector<uint8_t> bytes;     // empty unless it can be chosen
+    std::vector<uint8_t> picture;   // of the file beside it; empty when there is none
 
     std::string title() const;      // its name, else the name of the file
     std::string line() const;       // version and original, else the problem
@@ -72,6 +88,7 @@ std::string patchFileName(const std::string& name, const std::string& version);
 std::string listAddress(const std::string& typed);
 // The address of one file in that folder. The check sum in it keeps an older copy of the file out of any cache.
 std::string listedAddress(const std::string& folderAddress, const ListEntry& entry);
+std::string listedAddress(const std::string& folderAddress, const PictureEntry& picture);
 
 // Gets a file over the network: gives the HTTP status, or 0 when nobody answers. Of a file with more than `most` bytes
 // nothing is kept.

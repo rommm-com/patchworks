@@ -20,6 +20,7 @@ The programs for macOS and Windows are on the [releases page](https://github.com
 - Copes with ROM files that still carry the 512 byte header of an old copier.
 - Warns you when an IPS patch can’t be checked. IPS files carry no checksum of the game, BPS files do.
 - Shows the name, version, author, description and picture of a patch if the patch brings them along.
+- Saves a PNG or JPG that lies next to the patch and has its name beside the new game, under the name of the game. You can switch that off.
 - Shows a list if a folder called `patches` lies next to the program.
 - Keeps everything on your computer. The browser version doesn't upload your ROM either.
 
@@ -42,6 +43,8 @@ Everything lands in `build/`. The tests run on made-up data, so you don't need a
 ```bash
 patchwerk <rom> <patch> <target>
 ```
+
+A picture next to the patch is saved beside the target. `--no-picture` leaves it out. A picture that is there already is never replaced.
 
 `patchwerk_pack` adds a name, an author, a version, a description and a picture to an existing patch, and writes the list for a folder of patches:
 

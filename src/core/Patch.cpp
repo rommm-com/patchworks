@@ -162,6 +162,10 @@ std::vector<uint8_t> withPieces(const std::vector<uint8_t>& image, const std::ve
     return patched;
 }
 
+// What the offsets of an IPS patch count from: the image, or a file with the bytes of an old copier in front. The patch
+// does not say. Unknown when nothing in an SNES game tells it; games of other consoles never had such bytes.
+enum class IpsPlace { Plain, BehindHeader, Unknown };
+
 // Only what cannot be chance decides: the checksum an SNES game names of itself when the patch writes it, and a new length that is a whole number
 // of banks. Counting bytes the image already has does not: filled stretches and moved data look the same as a header.
 IpsPlace placeOf(const std::vector<uint8_t>& image, const IpsPatch& ips, const std::vector<uint8_t>& plain, const std::vector<uint8_t>& moved) {
@@ -443,10 +447,10 @@ PatchFormat patchFormat(const std::vector<uint8_t>& patch) {
     return PatchFormat::None;
 }
 
-IpsPlace ipsPlace(const std::vector<uint8_t>& image, const std::vector<uint8_t>& patch) {
-    IpsPatch ips;
-    if (patchFormat(patch) != PatchFormat::Ips || !readIps(patch, ips) || ips.pieces.empty() || ips.tooBig) return IpsPlace::Unknown;
-    return placeOf(image, ips, withPieces(image, patch, ips, 0), withPieces(image, patch, ips, kCopierHeader));
+bool ipsProvesGame(const std::vector<uint8_t>& image, const std::vector<uint8_t>& patch) {
+    std::vector<uint8_t> patched = image;
+    std::string ignored;
+    return patchFormat(patch) == PatchFormat::Ips && isSnesImage(image) && applyIps(patched, patch, ignored) && bringsOwnChecksum(patched, image);
 }
 
 bool applyPatch(std::vector<uint8_t>& image, const std::vector<uint8_t>& patch, std::string& problem) {

@@ -3,9 +3,10 @@
 (function () {
   'use strict';
 
-  var LABEL = { patch: 0, rom: 1, apply: 2, drop: 3, done: 4, save: 5, patches: 6, noPatches: 7, badList: 8 };
+  var LABEL = { patch: 0, rom: 1, apply: 2, drop: 3, done: 4, save: 5, patches: 6, noPatches: 7, badList: 8, savePicture: 9 };
   var HEAD_BYTES = 16;
   var SIDE_PATCHES = ['patch.bps', 'patch.ips'];
+  var SIDE_PICTURES = ['patch.png', 'patch.jpg'];
   var LIST_FOLDER = 'patches/';
   var LIST_FILE = 'index.json';
   var MARKS = {
@@ -15,7 +16,8 @@
   };
 
   var core = null;
-  var patch = { name: '', bytes: null, sidecar: '', turn: 0 };
+  var patch = { name: '', bytes: null, sidecar: '', turn: 0, pictures: [] };
+  var picture = { name: '', bytes: null };      // one the person has chosen; it goes with the patch of the same name
   var rom = { name: '', bytes: null, turn: 0 };
   var turns = 0;        // files are read side by side; of two for one card the one chosen last counts
   var listed = [];
@@ -105,7 +107,41 @@
     line.className = 'message ' + (kind || '');
   }
 
-  function say(message, kind) { sayIn('message', message, kind); }
+  function say(message, kind) {
+    sayIn('message', message, kind);
+  }
+
+  function stem(name) { return name.replace(/\.[^.]*$/, ''); }
+
+  function hidePicture() {
+    var link = $('picture');
+    if (link.href) URL.revokeObjectURL(link.href);
+    link.removeAttribute('href');
+    $('pictureImage').removeAttribute('src');
+    link.hidden = true;
+  }
+
+  // Gives the picture that belongs to the patch, or null.
+  function findPicture() {
+    if (picture.bytes && stem(picture.name) === stem(patch.name)) return Promise.resolve(picture.bytes);
+    return patch.pictures.reduce(function (before, address) {
+      return before.then(function (found) {
+        if (found) return found;
+        return fetchBytes(address).then(function (bytes) { return isPicture(bytes) ? bytes : null; }, function () { return null; });
+      });
+    }, Promise.resolve(null));
+  }
+
+  function offerPicture(bytes, gameName) {
+    var name = stem(gameName) + '.' + isPicture(bytes);
+    var link = $('picture');
+    hidePicture();
+    link.href = URL.createObjectURL(new Blob([bytes], { type: isPicture(bytes) === 'png' ? 'image/png' : 'image/jpeg' }));
+    link.download = name;
+    $('pictureImage').src = link.href;
+    $('pictureText').textContent = label('savePicture');
+    link.hidden = false;
+  }
 
   function readFile(file, then) {
     var reader = new FileReader();
@@ -117,19 +153,30 @@
     return withBytes(bytes.subarray(0, HEAD_BYTES), function (pointer, size) { return core._pw_kind(pointer, size) === 1; });
   }
 
-  function takePatch(name, bytes, sidecar, turn) {
-    patch = { name: name, bytes: bytes, sidecar: sidecar || '', turn: turn || ++turns };
+  function isPicture(bytes) {
+    return withBytes(bytes, function (pointer, size) { return text(core._pw_picture(pointer, size)); });
+  }
+
+  // `pictures` are the addresses where the picture of the patch may be.
+  function takePatch(name, bytes, sidecar, turn, pictures) {
+    patch = { name: name, bytes: bytes, sidecar: sidecar || '', turn: turn || ++turns, pictures: pictures || [] };
     say('');
+    hidePicture();
   }
 
   function takeRom(name, bytes, turn) {
     rom = { name: name, bytes: bytes, turn: turn };
     say('');
+    hidePicture();
   }
 
   function take(file) {
     var turn = ++turns;
     readFile(file, function (bytes) {
+      if (isPicture(bytes)) {
+        picture = { name: file.name, bytes: bytes };
+        return;
+      }
       var asPatch = isPatch(bytes);
       if ((asPatch ? patch : rom).turn > turn) return;
       if (asPatch) {
@@ -184,12 +231,14 @@
     var copy = core.HEAPU8.slice(core._pw_result_data(), core._pw_result_data() + core._pw_result_size());
     core._pw_result_free();
     save(copy, name);
+    var made = patch, from = rom;
+    findPicture().then(function (bytes) { if (bytes && patch === made && rom === from) offerPicture(bytes, name); });
   }
 
   function listen(inputId) {
     var input = $(inputId);
     input.onchange = function () {
-      if (input.files && input.files[0]) take(input.files[0]);
+      Array.prototype.forEach.call(input.files || [], take);
       input.value = '';
     };
   }
@@ -208,7 +257,8 @@
   }
 
   function chooseListed(index, scroll) {
-    takePatch(listed[index].file, listed[index].bytes);
+    var one = listed[index];
+    takePatch(one.file, one.bytes, '', 0, one.picture ? [LIST_FOLDER + one.picture] : []);
     refresh();
     // Where the list stands above, the next step would stay out of sight.
     if (scroll && $('job').offsetLeft === $('rows').offsetLeft) $('job').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -269,7 +319,7 @@
       if (index >= SIDE_PATCHES.length) return;
       fetchBytes(SIDE_PATCHES[index], { cache: 'no-store' }).then(function (bytes) {
         if (!isPatch(bytes)) throw new Error('none');
-        var done = function (sidecar) { takePatch(SIDE_PATCHES[index], bytes, sidecar); refresh(); };
+        var done = function (sidecar) { takePatch(SIDE_PATCHES[index], bytes, sidecar, 0, SIDE_PICTURES); refresh(); };
         if (SIDE_PATCHES[index].slice(-4) !== '.ips') return done('');
         return fetch(SIDE_PATCHES[index] + '.info').then(function (response) { return response.ok ? response.text() : ''; }, function () { return ''; }).then(done);
       }).catch(function () { next(index + 1); });

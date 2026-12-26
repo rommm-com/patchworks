@@ -1,7 +1,7 @@
 // Patchworks for Windows: a thin Win32 window (Unicode, per-monitor DPI) around the patcher core.
 //
 // Start options for checks: --shot <out.bmp> [--dark|--light] [--rom <file>] [--patch <file>] [--language xx] [--apply <target>]
-//                           [--list <folder|address>] [--pick <number>]
+//                           [--list <folder|address>] [--pick <number>] [--no-picture]
 // The texts on the picture go into <out.bmp>.txt.
 
 #include <windows.h>
@@ -62,19 +62,22 @@ constexpr int kMarkWidth = 22;
 constexpr int kPreviewWidth = 240;
 constexpr int kPreviewHeight = 240;
 constexpr int kButtonHeight = 38;
+constexpr int kSwitchHeight = 28;
+constexpr int kSwitchBox = 18;
 constexpr int kHeadBytes = 16;
 constexpr int kDefaultDpi = 96;
 constexpr UINT kButtonId = 100;
 constexpr UINT kListId = 101;
 constexpr UINT kReloadId = 102;
 constexpr UINT kAddressId = 103;
+constexpr UINT kPictureId = 104;
 constexpr UINT kAddressCommand = 0x0010;    // in the window menu, where the last four bits belong to the system
 constexpr UINT kReloadCommand = 0x0020;
 constexpr UINT kListBegins = WM_APP + 1;
 constexpr UINT kListGoesOn = WM_APP + 2;
 constexpr UINT kListEnds = WM_APP + 3;
 // What the tab key goes through, in this order.
-enum Focus { kFocusReload, kFocusAddress, kFocusList, kFocusPatch, kFocusRom, kFocusApply, kFocusCount };
+enum Focus { kFocusReload, kFocusAddress, kFocusList, kFocusPatch, kFocusRom, kFocusPicture, kFocusApply, kFocusCount };
 constexpr wchar_t kClassName[] = L"PatchwerkWindow";
 constexpr wchar_t kSymbolFont[] = L"Segoe UI Symbol";
 constexpr wchar_t kTextFont[] = L"Segoe UI";
@@ -85,8 +88,10 @@ constexpr wchar_t kIconFont[] = L"Segoe MDL2 Assets";
 constexpr wchar_t kReloadIcon[] = L"\xE72C";
 constexpr wchar_t kLinkIcon[] = L"\xE71B";
 constexpr wchar_t kPuzzleIcon[] = L"\xEA86";
+constexpr wchar_t kTickIcon[] = L"\xE73E";
 constexpr wchar_t kSettings[] = L"Software\\Patchwerk";
 constexpr wchar_t kAddressSetting[] = L"ListAddress";
+constexpr wchar_t kPictureSetting[] = L"WithPicture";       // on until the person switches it off
 
 std::string fileName(const std::string& path) {
     const size_t cut = path.find_last_of("/\\");
@@ -146,7 +151,8 @@ struct ListPatch {
 struct App {
     HWND window = nullptr;
     HWND button = nullptr;
-    HWND list = nullptr, reload = nullptr, address = nullptr, tips = nullptr;
+    HWND list = nullptr, reload = nullptr, address = nullptr, picture = nullptr, tips = nullptr;
+    WNDPROC plainSwitch = nullptr;      // what a check box of the system does
     int dpi = kDefaultDpi;
     bool dark = false;
     HFONT title = nullptr, text = nullptr, symbols = nullptr, bold = nullptr, icons = nullptr, bigIcons = nullptr;
@@ -158,6 +164,8 @@ struct App {
     patcher::PatchInfo patchInfo;
     patcher::RomInfo romInfo;
     bool havePatch = false, haveRom = false;
+    bool withPicture = true;            // whether the picture of a patch goes beside the new game
+    bool hasPicture() const { return havePatch && !patch.picture.empty(); }
     std::wstring message;
     patcher::Mark messageMark = patcher::Mark::Good;
 
@@ -173,7 +181,7 @@ struct App {
     std::atomic<int> listTurn{0};
 
     Rect listHead, listMessageRect, listRect;
-    Rect patchCard, romCard, previewRect, previewTextRect, messageRect, buttonRect;
+    Rect patchCard, romCard, previewRect, previewTextRect, messageRect, switchRect, buttonRect;
     int clientWidth = 0, clientHeight = 0;
 
     std::string shotPath, applyTarget, startRom, startPatch, startList;
@@ -374,6 +382,16 @@ void layout() {
     } else {
         app.messageRect = {left, y, left, y};
     }
+    app.switchRect = {left, y, left, y};
+    if (app.hasPicture()) {
+        const int side = px(kSwitchBox);
+        RECT words = {0, 0, 0, 0};
+        HGDIOBJ old = SelectObject(dc, app.text);
+        DrawTextW(dc, wide(patcher::label(patcher::Label::WithPicture)).c_str(), -1, &words, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, old);
+        app.switchRect = {left, y, std::min(right, left + side + px(kRowGap) + static_cast<int>(words.right) + px(4)), y + px(kSwitchHeight)};
+        y = app.switchRect.bottom;
+    }
     y += px(kGap) / 2;
     app.buttonRect = {left, y, right, y + px(kButtonHeight)};
     app.clientHeight = app.buttonRect.bottom + margin;
@@ -398,6 +416,8 @@ void placeControls() {
     GetClientRect(app.window, &client);
     const auto place = [](HWND control, const Rect& at) { SetWindowPos(control, nullptr, at.left, at.top, at.right - at.left, at.bottom - at.top, SWP_NOZORDER | SWP_NOACTIVATE); };
     place(app.button, app.buttonRect);
+    place(app.picture, app.switchRect);
+    ShowWindow(app.picture, app.hasPicture() ? SW_SHOWNA : SW_HIDE);
     for (HWND control : {app.list, app.reload, app.address}) ShowWindow(control, app.listed && (control != app.list || !app.rows.empty()) ? SW_SHOWNA : SW_HIDE);
     if (!app.listed) return;
     const int side = px(kSymbolSide), right = app.listHead.right;
@@ -549,6 +569,49 @@ void drawButton(HDC dc, const Rect& rect, bool enabled, bool focused) {
     }
 }
 
+void drawSwitch(HDC dc, const Rect& at, bool on, bool focused) {
+    const patcher::Scheme& s = scheme();
+    const int side = px(kSwitchBox), top = at.top + (at.bottom - at.top - side) / 2;
+    const Rect box = {at.left, top, at.left + side, top + side};
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, px(1)), colour(on ? s.accent : s.border));
+    HBRUSH brush = CreateSolidBrush(colour(on ? s.accent : s.surface));
+    HGDIOBJ oldPen = SelectObject(dc, pen), oldBrush = SelectObject(dc, brush);
+    RoundRect(dc, box.left, box.top, box.right, box.bottom, px(6), px(6));
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+    if (on) drawText(dc, app.icons, colour(s.accentText), kTickIcon, box.win(), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    const RECT words = {box.right + px(kRowGap), at.top, at.right, at.bottom};
+    drawText(dc, app.text, colour(s.text), wide(patcher::label(patcher::Label::WithPicture)), words, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (!focused) return;
+    const RECT ring = {words.left - px(2), at.top + px(3), at.right, at.bottom - px(3)};
+    SetTextColor(dc, colour(s.text));
+    DrawFocusRect(dc, &ring);
+}
+
+// A check box of the system, so that readers of the screen know it as one, but in the colours of the window.
+LRESULT CALLBACK switchProc(HWND control, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_ERASEBKGND) return 1;
+    if (message == WM_PAINT) {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(control, &paint);
+        RECT all;
+        GetClientRect(control, &all);
+        HBRUSH background = CreateSolidBrush(colour(scheme().background));
+        FillRect(dc, &all, background);
+        DeleteObject(background);
+        SetBkMode(dc, TRANSPARENT);
+        drawSwitch(dc, {0, 0, static_cast<int>(all.right), static_cast<int>(all.bottom)}, SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED, GetFocus() == control);
+        EndPaint(control, &paint);
+        return 0;
+    }
+    const LRESULT result = CallWindowProcW(app.plainSwitch, control, message, wParam, lParam);
+    // The system draws these changes at once and by itself.
+    if (message == BM_SETCHECK || message == BM_SETSTATE || message == WM_SETFOCUS || message == WM_KILLFOCUS) RedrawWindow(control, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    return result;
+}
+
 bool canApply() {
     return app.havePatch && app.haveRom && app.patchInfo.mark != patcher::Mark::Bad && app.romInfo.mark != patcher::Mark::Bad;
 }
@@ -597,6 +660,7 @@ void paintAll(HDC dc, int width, int height, bool withControls) {
         if (!package.description.empty()) drawText(dc, app.text, colour(s.textQuiet), wide(package.description), r, DT_LEFT | DT_WORDBREAK);
     }
     if (!app.message.empty()) drawText(dc, app.bold, markColour(app.messageMark), app.message, app.messageRect.win(), DT_LEFT | DT_WORDBREAK);
+    if (withControls && app.hasPicture()) drawSwitch(dc, app.switchRect, app.withPicture, false);
     if (withControls) drawButton(dc, app.buttonRect, canApply(), false);
 }
 
@@ -700,9 +764,9 @@ std::string openDialog(bool forPatch) {
 void runWithTarget(const std::string& target) {
     patcher::Outcome outcome;
     // The save dialog has asked about replacing; the core still never writes over the files it read.
-    const bool done = patcher::patchWith(app.patch, app.romPath, target, true, {app.patchPath}, outcome);
+    const bool done = patcher::patchWith(app.patch, app.romPath, target, true, {app.patchPath}, app.withPicture, outcome);
     app.messageMark = done ? patcher::Mark::Good : patcher::Mark::Bad;
-    app.message = wide(done ? std::string(patcher::label(patcher::Label::Done)) + ": " + fileName(target) : outcome.text);
+    app.message = wide(patcher::resultText(outcome, target));
     fitWindow();
     if (done && app.shotPath.empty()) {
         const std::wstring argument = L"/select,\"" + wide(target) + L"\"";
@@ -755,6 +819,7 @@ HWND windowAt(int stop) {
         case kFocusReload: return app.reload;
         case kFocusAddress: return app.address;
         case kFocusList: return app.list;
+        case kFocusPicture: return app.picture;
         case kFocusApply: return app.button;
         default: return app.window;
     }
@@ -794,6 +859,18 @@ void storeAddress(const std::string& address) {
     else RegSetKeyValueW(HKEY_CURRENT_USER, kSettings, kAddressSetting, REG_SZ, value.c_str(), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
 }
 
+bool storedPicture() {
+    DWORD value = 1, size = sizeof(value);
+    RegGetValueW(HKEY_CURRENT_USER, kSettings, kPictureSetting, RRF_RT_REG_DWORD, nullptr, &value, &size);
+    return value != 0;
+}
+
+void switchPicture() {
+    app.withPicture = SendMessageW(app.picture, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const DWORD value = app.withPicture ? 1 : 0;
+    RegSetKeyValueW(HKEY_CURRENT_USER, kSettings, kPictureSetting, REG_DWORD, &value, sizeof(value));
+}
+
 void sayInList(const std::string& message, bool bad) {
     app.listMessage = wide(message);
     app.listMessageBad = bad;
@@ -808,7 +885,7 @@ void chooseListed(size_t index) {
     if (index >= app.rows.size() || !app.rows[index].open()) return;
     const patcher::ListedPatch& patch = app.rows[index].patch;
     app.patchPath = app.listFolder.empty() ? patch.entry.file : app.listFolder + "\\" + patch.entry.file;
-    app.patch = {patch.bytes, std::string()};
+    app.patch = {patch.bytes, std::string(), patch.picture};
     app.havePatch = true;
     app.chosen = patch.entry;
     app.message.clear();
@@ -940,6 +1017,9 @@ void addTip(HWND control, const char* tip) {
 
 void makeControls() {
     app.button = makeControl(L"BUTTON", patcher::label(patcher::Label::Apply), WS_VISIBLE | BS_OWNERDRAW, kButtonId);
+    app.picture = makeControl(L"BUTTON", patcher::label(patcher::Label::WithPicture), BS_AUTOCHECKBOX, kPictureId);
+    app.plainSwitch = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app.picture, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(switchProc)));
+    SendMessageW(app.picture, BM_SETCHECK, app.withPicture ? BST_CHECKED : BST_UNCHECKED, 0);
     app.list = makeControl(L"LISTBOX", patcher::label(patcher::Label::Patches), WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kListId);
     app.reload = makeControl(L"BUTTON", tr("Neu laden"), BS_OWNERDRAW, kReloadId);
     app.address = makeControl(L"BUTTON", tr("Adresse"), BS_OWNERDRAW, kAddressId);
@@ -990,6 +1070,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         case WM_COMMAND:
             if (LOWORD(wParam) == kButtonId) apply();
+            else if (LOWORD(wParam) == kPictureId) switchPicture();
             else if (LOWORD(wParam) == kReloadId) loadList();
             else if (LOWORD(wParam) == kAddressId) changeAddress();
             else if (LOWORD(wParam) == kListId && HIWORD(wParam) == LBN_SELCHANGE) listSelectionChanged();
@@ -1059,7 +1140,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 app.dark = systemUsesDark();
                 applyTitleBarLook();
                 InvalidateRect(window, nullptr, TRUE);
-                for (HWND control : {app.button, app.list, app.reload, app.address}) InvalidateRect(control, nullptr, TRUE);
+                for (HWND control : {app.button, app.list, app.reload, app.address, app.picture}) InvalidateRect(control, nullptr, TRUE);
             }
             return 0;
         case WM_DPICHANGED: {
@@ -1082,12 +1163,14 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 
 void readOptions(const std::vector<std::string>& arguments) {
     app.dark = systemUsesDark();
+    app.withPicture = storedPicture();
     i18n::setCurrent(i18n::Language::English);     // --language asks for another one
     for (size_t k = 1; k < arguments.size(); ++k) {
         const std::string& name = arguments[k];
         const bool hasValue = k + 1 < arguments.size();
         if (name == "--dark") app.dark = true;
         else if (name == "--light") app.dark = false;
+        else if (name == "--no-picture") app.withPicture = false;
         else if (name == "--shot" && hasValue) app.shotPath = arguments[++k];
         else if (name == "--rom" && hasValue) app.startRom = arguments[++k];
         else if (name == "--patch" && hasValue) app.startPatch = arguments[++k];

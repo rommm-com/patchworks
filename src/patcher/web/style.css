@@ -108,7 +108,7 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: 8px; bor
   cursor: pointer;
 }
 
-.card:focus-visible, .row:has(:focus-visible), .apply:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card:focus-visible, .row:has(:focus-visible), .apply:focus-visible, .picture:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .symbol { width: 30px; height: 30px; flex: none; fill: var(--quiet); margin-top: 1px; }
 
@@ -150,6 +150,23 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: 8px; bor
 }
 
 .apply:disabled { color: var(--quiet); background: var(--surface); border: 1px solid var(--border); cursor: default; }
+
+.picture {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  min-height: 44px;
+  padding: 8px;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.picture[hidden] { display: none; }
+.picture img { width: 60px; height: 60px; flex: none; object-fit: contain; }
 
 @media (max-width: 440px) {
   body { padding: 12px; }

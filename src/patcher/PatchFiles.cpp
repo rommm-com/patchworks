@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string_view>
+#include "../core/PatchNotesFile.h"
 #include "../i18n/I18n.h"
 
 using smas::i18n::tr;
@@ -21,6 +22,8 @@ constexpr char kTempEnding[] = ".part";
 constexpr std::array<std::string_view, 3> kSystemFiles = {".DS_Store", "Thumbs.db", "desktop.ini"};
 constexpr std::string_view kMacCompanion = "._";     // macOS puts such files beside others on foreign volumes
 constexpr int kMostTempNames = 100;
+// Both spellings, for file systems that tell them apart.
+constexpr std::array<std::string_view, 6> kPictureEndings = {".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"};
 
 fs::path toPath(const std::string& utf8) {
     return fs::path(std::u8string(utf8.begin(), utf8.end()));
@@ -45,6 +48,16 @@ bool fromSystem(const std::string& name) {
     return name.starts_with(kMacCompanion) || std::ranges::find(kSystemFiles, name) != kSystemFiles.end();
 }
 
+// The text beside a patch that says what it changes.
+bool holdsNotes(const fs::path& path) {
+    const std::string file = fromPath(path);
+    std::vector<uint8_t> bytes;
+    std::string ignored;
+    if (!file.ends_with(core::kPatchNotesEnding) || !readWhole(file, kLargestPatchFile, bytes, ignored)) return false;
+    const std::string text(bytes.begin(), bytes.end());
+    return core::isPatchNotes(text) && validUtf8(text) == text;
+}
+
 // The list file of a folder. False when it is there and no list.
 bool readListFile(const std::string& folder, bool& there, std::string& text, PatchList& list) {
     std::error_code error;
@@ -57,12 +70,60 @@ bool readListFile(const std::string& folder, bool& there, std::string& text, Pat
     return !there || parseList(text, list);
 }
 
+// The picture beside a patch: the first file by its name with the ending of a picture that is one. Asked for by name, as
+// macOS would want the person's leave for a look through the folder.
+std::vector<uint8_t> pictureBeside(const std::string& patchPath, std::string* name = nullptr) {
+    for (const std::string_view ending : kPictureEndings) {
+        fs::path place = toPath(patchPath);
+        place.replace_extension(ending);
+        std::vector<uint8_t> bytes;
+        std::string ignored;
+        if (!readWhole(fromPath(place), kLargestPictureFile, bytes, ignored) || pictureEnding(bytes).empty()) continue;
+        if (name != nullptr) *name = fromPath(place.filename());
+        return bytes;
+    }
+    return {};
+}
+
+// Puts the picture of the patch beside the new game. A file that is there already stays, whatever it holds.
+void placePicture(const std::vector<uint8_t>& picture, const std::string& gamePath, Outcome& outcome) {
+    const std::string ending = pictureEnding(picture);
+    if (ending.empty()) return;
+    fs::path target = toPath(gamePath);
+    target.replace_extension(ending);
+    const std::string path = fromPath(target), name = fromPath(target.filename());
+    std::vector<uint8_t> there;
+    std::string problem;
+    if (readWhole(path, kLargestPictureFile, there, problem) && there == picture) return;
+    std::error_code error;
+    if (fs::symlink_status(target, error).type() != fs::file_type::not_found) outcome.pictureProblem = std::string(tr("Bild gibt es schon")) + ": " + name;
+    else if (writeNewFile(path, picture, false, {}, problem)) outcome.picture = path;
+    else outcome.pictureProblem = std::string(tr("Bild nicht gespeichert")) + ": " + name;
+}
+
+// Whether a file of a folder is the picture of a patch there.
+bool belongsToPatch(const fs::path& file) {
+    std::error_code error;
+    if (!plainPictureName(fromPath(file.filename()))) return false;
+    fs::path patch = file;
+    for (const std::string_view ending : {".bps", ".BPS"}) {
+        if (fs::is_regular_file(patch.replace_extension(ending), error)) return true;
+    }
+    return false;
+}
+
 // Reads one patch of a folder and holds it against `entry`, or against itself when no list names it.
 ListedPatch readListed(const std::string& folder, const std::string& file, const ListEntry* entry) {
     std::vector<uint8_t> bytes;
     std::string ignored;
-    const bool there = readWhole(fromPath(toPath(folder) / toPath(file)), kLargestPatchFile, bytes, ignored);
-    return checkListed(entry != nullptr ? *entry : listEntry(file, bytes), there ? &bytes : nullptr);
+    const std::string path = fromPath(toPath(folder) / toPath(file));
+    const bool there = readWhole(path, kLargestPatchFile, bytes, ignored);
+    ListedPatch patch = checkListed(entry != nullptr ? *entry : listEntry(file, bytes), there ? &bytes : nullptr);
+    if (patch.mark == Mark::Bad) return patch;
+    std::string name;
+    patch.picture = pictureBeside(path, &name);
+    patch.entry.picture = {name, patch.picture.size(), core::crc32(patch.picture.data(), patch.picture.size())};
+    return patch;
 }
 
 // Whether a patch may stand in a list: a whole one that does not bring the game along.
@@ -74,18 +135,31 @@ bool mayBeListed(const ListedPatch& patch, std::string& problem) {
     return false;
 }
 
-// All patches of a folder. False when it holds anything else.
+// All patches of a folder. False when it holds anything but them, their pictures and their notes.
 bool readPatches(const std::string& folder, std::vector<ListedPatch>& patches, std::string& problem) {
     std::error_code error;
+    std::vector<std::string> pictures;
     for (fs::directory_iterator it(toPath(folder), error), end; !error && it != end; it.increment(error)) {
         const std::string name = fromPath(it->path().filename());
-        if (name == kListFile || fromSystem(name)) continue;
-        if (!it->is_regular_file(error) || !plainPatchName(name)) {
+        if (name == kListFile || fromSystem(name) || holdsNotes(it->path())) continue;
+        const bool file = it->is_regular_file(error);
+        std::vector<uint8_t> bytes;
+        std::string ignored;
+        if (file && belongsToPatch(it->path()) && readWhole(fromPath(it->path()), kLargestPictureFile, bytes, ignored) && !pictureEnding(bytes).empty()) {
+            pictures.push_back(name);
+            continue;
+        }
+        if (!file || !plainPatchName(name)) {
             problem = std::string(tr("Gehört nicht in den Ordner:")) + " " + name;
             return false;
         }
         patches.push_back(readListed(folder, name, nullptr));
         if (!mayBeListed(patches.back(), problem)) return false;
+    }
+    // Where a file is found under any spelling, the list still has to name it as it is written, for servers that are stricter.
+    for (ListedPatch& patch : patches) {
+        const auto written = std::ranges::find_if(pictures, [&](const std::string& name) { return lower(name) == lower(patch.entry.picture.file); });
+        if (written != pictures.end()) patch.entry.picture.file = *written;
     }
     if (error) problem = tr("Ordner nicht lesbar");
     return !error;
@@ -123,6 +197,7 @@ bool readPatchFile(const std::string& path, PatchFile& file, std::string& proble
     std::vector<uint8_t> text;
     std::string ignored;
     if (readWhole(path + ".info", kLargestSidecar, text, ignored)) file.sidecar.assign(text.begin(), text.end());
+    file.picture = pictureBeside(path);
     return true;
 }
 
@@ -170,13 +245,13 @@ bool writeNewFile(const std::string& path, const std::vector<uint8_t>& bytes, bo
     return true;
 }
 
-bool patchFiles(const std::string& romPath, const std::string& patchPath, const std::string& targetPath, bool replace, Outcome& outcome) {
+bool patchFiles(const std::string& romPath, const std::string& patchPath, const std::string& targetPath, bool replace, bool withPicture, Outcome& outcome) {
     outcome = Outcome();
     PatchFile patch;
-    return readPatchFile(patchPath, patch, outcome.text) && patchWith(patch, romPath, targetPath, replace, {patchPath}, outcome);
+    return readPatchFile(patchPath, patch, outcome.text) && patchWith(patch, romPath, targetPath, replace, {patchPath}, withPicture, outcome);
 }
 
-bool patchWith(const PatchFile& patch, const std::string& romPath, const std::string& targetPath, bool replace, const std::vector<std::string>& forbidden, Outcome& outcome) {
+bool patchWith(const PatchFile& patch, const std::string& romPath, const std::string& targetPath, bool replace, const std::vector<std::string>& forbidden, bool withPicture, Outcome& outcome) {
     outcome = Outcome();
     std::vector<uint8_t> rom;
     if (!readWhole(romPath, kLargestRomFile, rom, outcome.text)) return false;
@@ -190,7 +265,17 @@ bool patchWith(const PatchFile& patch, const std::string& romPath, const std::st
         outcome.text = problem;
         return false;
     }
+    if (withPicture) placePicture(patch.picture, targetPath, outcome);
     return true;
+}
+
+std::string resultText(const Outcome& outcome, const std::string& targetPath) {
+    if (!outcome.ok) return outcome.text;
+    const auto name = [](const std::string& path) { return fromPath(toPath(path).filename()); };
+    std::string text = std::string(label(Label::Done)) + ": " + name(targetPath);
+    if (!outcome.picture.empty()) text += "\n" + name(outcome.picture);
+    if (!outcome.pictureProblem.empty()) text += "\n" + outcome.pictureProblem;
+    return text;
 }
 
 std::string onlyPatchIn(const std::string& folder) {
@@ -235,13 +320,14 @@ std::string depositFolder(const std::string& folder) {
     std::error_code error;
     for (fs::directory_iterator it(toPath(folder), error), end; !error && it != end; it.increment(error)) {
         const std::string name = fromPath(it->path().filename());
-        if (name == kListFile || fromSystem(name) || (it->is_regular_file(error) && plainPatchName(name))) continue;
+        if (name == kListFile || fromSystem(name) || (it->is_regular_file(error) && (plainPatchName(name) || belongsToPatch(it->path()))) || holdsNotes(it->path())) continue;
         return fromPath(toPath(folder) / kListFolder);
     }
     return folder;
 }
 
-bool depositPatch(const std::string& folder, const std::vector<uint8_t>& patch, const PatchPackage& package, std::string& file, std::string& problem) {
+bool depositPatch(const std::string& folder, const std::vector<uint8_t>& patch, const PatchPackage& package, std::string& file, std::string& problem,
+                  const std::string& notes) {
     file.clear();
     problem.clear();
     PatchPackage named = package;
@@ -272,6 +358,8 @@ bool depositPatch(const std::string& folder, const std::vector<uint8_t>& patch, 
         return false;
     }
     file = wanted;
+    const std::vector<uint8_t> text(notes.begin(), notes.end());
+    if (!notes.empty() && !writeNewFile(core::patchNotesPath(fromPath(target)), text, true, {}, problem)) problem = tr("Die ASM-Beschreibung lässt sich nicht schreiben.");
     return true;
 }
 

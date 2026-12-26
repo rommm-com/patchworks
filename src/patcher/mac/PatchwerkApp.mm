@@ -2,6 +2,7 @@
 //
 // Start options for checks: --shot <out.png> [--appearance light|dark] [--rom <file>] [--patch <file>]
 //                           [--list <folder|address>] [--pick <number>] [--language xx] [--apply <target>]
+//                           [-withPicture NO] leaves the picture of the patch away
 // The texts on the picture go into <out.png>.txt.
 
 #import <Cocoa/Cocoa.h>
@@ -45,6 +46,7 @@ constexpr CGFloat kAddressWidth = 320;
 constexpr NSUInteger kHeadBytes = 16;
 constexpr CGFloat kShotWaitSeconds = 0.6;
 NSString* const kAddressSetting = @"listAddress";
+NSString* const kPictureSetting = @"withPicture";       // on until the person switches it off
 
 uint32_t patcher::Scheme::*colorOf(patcher::Mark mark) {
     switch (mark) {
@@ -258,6 +260,7 @@ NSString* symbolOf(patcher::Mark mark) {
 @property(nonatomic, strong) NSTextField* previewText;
 @property(nonatomic, strong) NSTextField* message;
 @property(nonatomic, strong) NSButton* applyButton;
+@property(nonatomic, strong) NSButton* pictureSwitch;
 @end
 
 @implementation Controller {
@@ -283,6 +286,7 @@ NSString* symbolOf(patcher::Mark mark) {
 - (void)applicationDidFinishLaunching:(NSNotification*)note {
     haveRom_ = false;
     havePatch_ = false;
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{kPictureSetting: @YES}];
     [self readOptions];
     [self buildMenu];
     [self buildWindow];
@@ -388,6 +392,12 @@ NSString* symbolOf(patcher::Mark mark) {
 
     self.message = makeLabel(13, NSFontWeightMedium, &patcher::Scheme::text);
     self.message.hidden = YES;
+    self.pictureSwitch = [NSButton checkboxWithTitle:@"" target:self action:@selector(switchPicture:)];
+    // The palette's own colour, as for all other texts of the window.
+    self.pictureSwitch.attributedTitle = [[NSAttributedString alloc] initWithString:text(patcher::label(patcher::Label::WithPicture)) attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: palette(&patcher::Scheme::text)}];
+    self.pictureSwitch.state = [NSUserDefaults.standardUserDefaults boolForKey:kPictureSetting] ? NSControlStateValueOn : NSControlStateValueOff;
+    self.pictureSwitch.hidden = YES;
     self.applyButton = [ActionButton buttonWithTitle:text(patcher::label(patcher::Label::Apply)) target:self action:@selector(apply:)];
     self.applyButton.bordered = NO;
     self.applyButton.wantsLayer = YES;
@@ -395,7 +405,7 @@ NSString* symbolOf(patcher::Mark mark) {
     [self.applyButton.widthAnchor constraintEqualToConstant:kJobWidth].active = YES;
     [self.applyButton.heightAnchor constraintEqualToConstant:kButtonHeight].active = YES;
 
-    NSStackView* stack = [NSStackView stackViewWithViews:@[self.patchSlot, self.romSlot, self.previewRow, self.message, self.applyButton]];
+    NSStackView* stack = [NSStackView stackViewWithViews:@[self.patchSlot, self.romSlot, self.previewRow, self.message, self.pictureSwitch, self.applyButton]];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = kGap;
@@ -520,7 +530,7 @@ NSString* symbolOf(patcher::Mark mark) {
 
 - (void)chooseListed:(const patcher::ListedPatch&)listed {
     patchPath_ = listFolder_.empty() ? listed.entry.file : listFolder_ + "/" + listed.entry.file;
-    patch_ = {listed.bytes, std::string()};
+    patch_ = {listed.bytes, std::string(), listed.picture};
     patchInfo_ = listed.info;
     havePatch_ = true;
     chosen_ = listed.entry;
@@ -642,6 +652,7 @@ NSString* symbolOf(patcher::Mark mark) {
     const bool package = havePatch_ && !patchInfo_.package.empty();
     self.previewRow.hidden = !package;
     if (package) [self showPackage:patchInfo_.package];
+    self.pictureSwitch.hidden = !havePatch_ || patch_.picture.empty();
     self.applyButton.enabled = havePatch_ && haveRom_ && patchInfo_.mark != patcher::Mark::Bad && romInfo_.mark != patcher::Mark::Bad;
     [self fitWindow];
 }
@@ -698,12 +709,16 @@ NSString* symbolOf(patcher::Mark mark) {
     }];
 }
 
+- (void)switchPicture:(id)sender {
+    [NSUserDefaults.standardUserDefaults setBool:self.pictureSwitch.state == NSControlStateValueOn forKey:kPictureSetting];
+}
+
 - (void)runWithTarget:(const std::string&)target {
     patcher::Outcome outcome;
     // The save panel has asked about replacing; the core still never writes over the files it read.
-    const bool done = patcher::patchWith(patch_, romPath_, target, true, {patchPath_}, outcome);
+    const bool done = patcher::patchWith(patch_, romPath_, target, true, {patchPath_}, self.pictureSwitch.state == NSControlStateValueOn, outcome);
     self.message.textColor = palette(done ? &patcher::Scheme::good : &patcher::Scheme::bad);
-    self.message.stringValue = text(done ? std::string(patcher::label(patcher::Label::Done)) + ": " + fileName(target) : outcome.text);
+    self.message.stringValue = text(patcher::resultText(outcome, target));
     self.message.hidden = NO;
     if (done && shotPath_.empty()) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:text(target)]]];
     [self fitWindow];
@@ -734,6 +749,7 @@ NSString* symbolOf(patcher::Mark mark) {
 // The texts on the picture, for a check to read.
 - (void)collectTexts:(NSView*)view into:(NSMutableArray<NSString*>*)words {
     if (view.hidden) return;
+    if (view == self.pictureSwitch) [words addObject:self.pictureSwitch.title];
     if ([view isKindOfClass:NSTextField.class] && static_cast<NSTextField*>(view).stringValue.length > 0) [words addObject:static_cast<NSTextField*>(view).stringValue];
     for (NSView* inner in view.subviews) [self collectTexts:inner into:words];
 }

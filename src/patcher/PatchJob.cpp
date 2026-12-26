@@ -138,7 +138,7 @@ RomInfo inspectRom(const std::vector<uint8_t>& file, const std::vector<uint8_t>&
         return rom;
     }
     if (original) {
-        const bool unproven = usable && core::ipsPlace(image, patch) == core::IpsPlace::Unknown;
+        const bool unproven = usable && !core::ipsProvesGame(image, patch);
         rom.mark = unproven ? Mark::Warning : Mark::Good;
         rom.text = unproven ? tr("Nicht prüfbar") : good;
         if (unproven) rom.advice = tr("Der Patch enthält keine Prüfsumme. Das Ergebnis kann fehlerhaft sein.");
@@ -226,6 +226,8 @@ const char* label(Label which) {
         case Label::Patches: return tr("Patches");
         case Label::NoPatches: return tr("Noch keine Patches");
         case Label::BadList: return tr("Liste nicht lesbar");
+        case Label::WithPicture: return tr("Bild mitspeichern");
+        case Label::SavePicture: return tr("Bild speichern");
     }
     return "";
 }
