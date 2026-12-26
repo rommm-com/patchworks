@@ -14,6 +14,8 @@
     <string>Patchworks</string>
     <key>CFBundleDisplayName</key>
     <string>Patchworks</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>© 2026 rommm.com</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

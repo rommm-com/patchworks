@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
+#include <iterator>
+#include <numeric>
 #include "../i18n/I18n.h"
 
 using smas::i18n::tr;
@@ -41,7 +44,6 @@ constexpr size_t kIpsRunTail = 3;         // repeat count and value
 // Bytes the records of one file may write in all. Records are tiny but can
 // stand for 65535 bytes each, so the file size alone does not bound the work.
 constexpr size_t kMostIpsWork = 4 * kLargestImage;
-constexpr size_t kLeastWin = 16;          // equal bytes the shifted position needs over the plain one
 
 struct Piece {
     size_t offset = 0;
@@ -102,17 +104,77 @@ bool readIps(const std::vector<uint8_t>& patch, IpsPatch& out) {
     return false;
 }
 
-// How many bytes the image already has. Patch makers take short equal
-// stretches along, so the right position shows more of them.
-size_t agreement(const std::vector<uint8_t>& image, const std::vector<uint8_t>& patch, const IpsPatch& ips, size_t header) {
-    size_t equal = 0;
+// --- the place of an IPS patch: offsets of the image, or of a file with the bytes of an old copier in front ---
+
+constexpr size_t kSnesBank = 0x8000;      // every SNES image is a multiple of this
+// Where the three kinds of SNES image keep their checksum.
+constexpr size_t kSnesComplements[] = {kComplementAt, 0xFFDC, 0x40FFDC};
+constexpr uint8_t kNesStart[] = {'N', 'E', 'S', 0x1A};
+constexpr size_t kGbaBranchAt = 3, kGbaMarkAt = 0xB2;
+constexpr uint8_t kGbaBranch = 0xEA, kGbaMark = 0x96;
+
+uint32_t word(const std::vector<uint8_t>& image, size_t at) { return image[at] | static_cast<uint32_t>(image[at + 1]) << 8; }
+
+bool namesChecksumAt(const std::vector<uint8_t>& image, size_t at) {
+    return at + 4 <= image.size() && (word(image, at) ^ word(image, at + 2)) == 0xFFFF;
+}
+
+bool isSnesImage(const std::vector<uint8_t>& image) {
+    if (image.empty() || image.size() % kSnesBank != 0) return false;
+    if (std::equal(std::begin(kNesStart), std::end(kNesStart), image.begin())) return false;
+    if (image[kGbaBranchAt] == kGbaBranch && image[kGbaMarkAt] == kGbaMark) return false;
+    return std::any_of(std::begin(kSnesComplements), std::end(kSnesComplements), [&](size_t at) { return namesChecksumAt(image, at); });
+}
+
+// The sum of `size` bytes, repeated until they fill `whole`, a power of two: the console sees an odd size like that.
+uint32_t mirroredSum(const uint8_t* bytes, size_t size, size_t whole) {
+    if (size == 0) return 0;
+    if (size == whole) return std::accumulate(bytes, bytes + size, uint32_t{0});
+    const size_t half = whole / 2;
+    if (size <= half) return 2 * mirroredSum(bytes, size, half);
+    return std::accumulate(bytes, bytes + half, uint32_t{0}) + mirroredSum(bytes + half, size - half, half);
+}
+
+// Whether a patched SNES image names its own checksum and got it from the patch. One that it already had proves nothing:
+// a patch in the wrong place can leave the image almost as it was.
+bool bringsOwnChecksum(const std::vector<uint8_t>& image, const std::vector<uint8_t>& before) {
+    const uint32_t sum = mirroredSum(image.data(), image.size(), std::bit_ceil(image.size())) & 0xFFFF;
+    return std::any_of(std::begin(kSnesComplements), std::end(kSnesComplements), [&](size_t at) {
+        return namesChecksumAt(image, at) && word(image, at + 2) == sum && (at + 4 > before.size() || word(image, at + 2) != word(before, at + 2));
+    });
+}
+
+// The image with the pieces written, all of them `header` bytes further to the front. Empty when it would be too large.
+std::vector<uint8_t> withPieces(const std::vector<uint8_t>& image, const std::vector<uint8_t>& patch, const IpsPatch& ips, size_t header) {
+    size_t size = image.size();
+    for (const Piece& piece : ips.pieces) {
+        if (piece.offset + piece.length > header) size = std::max(size, piece.offset + piece.length - header);
+    }
+    if (size > kLargestImage) return {};
+    std::vector<uint8_t> patched = image;
+    patched.resize(size, 0);
     for (const Piece& piece : ips.pieces) {
         for (size_t k = 0; k < piece.length; ++k) {
-            const size_t at = piece.offset + k;
-            if (at >= header && at - header < image.size() && image[at - header] == pieceByte(patch, piece, k)) ++equal;
+            if (piece.offset + k >= header) patched[piece.offset + k - header] = pieceByte(patch, piece, k);
         }
     }
-    return equal;
+    if (ips.cutTo > header && ips.cutTo - header < patched.size()) patched.resize(ips.cutTo - header);
+    return patched;
+}
+
+// Only what cannot be chance decides: the checksum an SNES game names of itself when the patch writes it, and a new length that is a whole number
+// of banks. Counting bytes the image already has does not: filled stretches and moved data look the same as a header.
+IpsPlace placeOf(const std::vector<uint8_t>& image, const IpsPatch& ips, const std::vector<uint8_t>& plain, const std::vector<uint8_t>& moved) {
+    if (!isSnesImage(image)) return IpsPlace::Plain;
+    const bool plainRight = bringsOwnChecksum(plain, image), movedRight = bringsOwnChecksum(moved, image);
+    if (plainRight != movedRight) return plainRight ? IpsPlace::Plain : IpsPlace::BehindHeader;
+    size_t end = ips.cutTo;
+    if (end == 0) {
+        for (const Piece& piece : ips.pieces) end = std::max(end, piece.offset + piece.length);
+        if (end <= image.size() + kCopierHeader) return IpsPlace::Unknown;
+    }
+    if (end % kSnesBank == 0) return IpsPlace::Plain;
+    return end % kSnesBank == kCopierHeader ? IpsPlace::BehindHeader : IpsPlace::Unknown;
 }
 
 bool applyIps(std::vector<uint8_t>& image, const std::vector<uint8_t>& patch, std::string& problem) {
@@ -125,26 +187,13 @@ bool applyIps(std::vector<uint8_t>& image, const std::vector<uint8_t>& patch, st
         problem = tr("der Patch ist für ein größeres Spiel");
         return false;
     }
-    // Chance matches are common in short patches, so the moved position has to win clearly.
-    const size_t shifted = agreement(image, patch, ips, kCopierHeader);
-    const size_t plain = agreement(image, patch, ips, 0);
-    const size_t header = shifted > 2 * plain + kLeastWin ? kCopierHeader : 0;
-    size_t size = image.size();
-    for (const Piece& piece : ips.pieces) {
-        if (piece.offset + piece.length > header) size = std::max(size, piece.offset + piece.length - header);
-    }
-    if (size > kLargestImage) {
+    std::vector<uint8_t> patched = withPieces(image, patch, ips, 0);
+    std::vector<uint8_t> moved = withPieces(image, patch, ips, kCopierHeader);
+    if (placeOf(image, ips, patched, moved) == IpsPlace::BehindHeader) patched = std::move(moved);
+    if (patched.empty()) {
         problem = tr("der Patch ist für ein größeres Spiel");
         return false;
     }
-    std::vector<uint8_t> patched = image;
-    patched.resize(size, 0);
-    for (const Piece& piece : ips.pieces) {
-        for (size_t k = 0; k < piece.length; ++k) {
-            if (piece.offset + k >= header) patched[piece.offset + k - header] = pieceByte(patch, piece, k);
-        }
-    }
-    if (ips.cutTo > 0 && ips.cutTo > header && ips.cutTo - header < patched.size()) patched.resize(ips.cutTo - header);
     image = std::move(patched);
     return true;
 }
@@ -392,6 +441,12 @@ PatchFormat patchFormat(const std::vector<uint8_t>& patch) {
     if (starts(kUpsStart, sizeof(kUpsStart) - 1)) return PatchFormat::Ups;
     if (starts(kXdeltaStart, sizeof(kXdeltaStart))) return PatchFormat::Xdelta;
     return PatchFormat::None;
+}
+
+IpsPlace ipsPlace(const std::vector<uint8_t>& image, const std::vector<uint8_t>& patch) {
+    IpsPatch ips;
+    if (patchFormat(patch) != PatchFormat::Ips || !readIps(patch, ips) || ips.pieces.empty() || ips.tooBig) return IpsPlace::Unknown;
+    return placeOf(image, ips, withPieces(image, patch, ips, 0), withPieces(image, patch, ips, kCopierHeader));
 }
 
 bool applyPatch(std::vector<uint8_t>& image, const std::vector<uint8_t>& patch, std::string& problem) {

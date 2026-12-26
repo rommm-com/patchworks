@@ -13,6 +13,7 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "Patchworks by rommm.com"
             VALUE "ProductName", "Patchworks by rommm.com"
+            VALUE "LegalCopyright", L"\x00A9 2026 rommm.com"
             VALUE "FileVersion", "@VERSION@"
             VALUE "ProductVersion", "@VERSION@"
             VALUE "InternalName", "Patchworks"

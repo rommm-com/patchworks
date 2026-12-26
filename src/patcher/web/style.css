@@ -54,6 +54,7 @@ main {
 .list[hidden] { display: none; }
 .rows { gap: 8px; }
 h2.title { flex: none; margin: 0; }
+footer { color: var(--quiet); font-size: 13px; text-align: center; }
 
 /* Side by side, so that the first patch and the first card begin on one line. */
 @media (min-width: 680px) {
@@ -61,6 +62,7 @@ h2.title { flex: none; margin: 0; }
   main.listed .list { display: contents; }
   main.listed h2.title { grid-column: 1 / -1; }
   main.listed .job { grid-column: 2; grid-row: 2 / span 2; }
+  main.listed footer { grid-column: 1 / -1; grid-row: 4; }
 }
 
 @media (min-width: 680px) and (min-height: 760px) {

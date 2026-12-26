@@ -7,6 +7,7 @@
 //        trips, edits, core, lists, hostile, real.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -409,6 +410,105 @@ void checkRandomEdits() {
     check(bad == 0, "round trip of " + std::to_string(kRuns) + " random edits of small images, failures: " + std::to_string(bad));
 }
 
+// An IPS file as the usual tools write it: where the files differ, with short equal stretches in between.
+Bytes makeIps(const Bytes& from, const Bytes& to) {
+    constexpr size_t kGap = 5, kLongest = 0xFFFF;
+    Bytes ips = {'P', 'A', 'T', 'C', 'H'};
+    const auto differs = [&](size_t at) { return at >= from.size() || from[at] != to[at]; };
+    for (size_t at = 0; at < to.size(); ++at) {
+        if (!differs(at)) continue;
+        size_t end = at + 1;
+        for (size_t k = end; k < to.size() && k < end + kGap && k - at < kLongest; ++k) {
+            if (differs(k)) end = k + 1;
+        }
+        const size_t length = end - at;
+        for (const size_t value : {at >> 16, at >> 8, at, length >> 8, length}) ips.push_back(static_cast<uint8_t>(value));
+        ips.insert(ips.end(), to.begin() + static_cast<std::ptrdiff_t>(at), to.begin() + static_cast<std::ptrdiff_t>(end));
+        at = end - 1;
+    }
+    ips.insert(ips.end(), {'E', 'O', 'F'});
+    return ips;
+}
+
+// Writes the checksum of an SNES image into it. For sizes that are a power of two, or that and a quarter of it.
+Bytes withOwnChecksum(Bytes image) {
+    constexpr size_t kAt = 0x7FDC;
+    size_t whole = 1;
+    while (whole * 2 <= image.size()) whole *= 2;
+    const size_t rest = image.size() - whole;
+    std::copy_n(std::array<uint8_t, 4>{0xFF, 0xFF, 0, 0}.begin(), 4, image.begin() + kAt);
+    uint32_t sum = 0;
+    for (size_t k = 0; k < image.size(); ++k) sum += image[k] * static_cast<uint32_t>(k < whole ? 1 : whole / rest);
+    for (int k = 0; k < 2; ++k) {
+        image[kAt + 2 + k] = static_cast<uint8_t>(sum >> 8 * k);
+        image[kAt + k] = static_cast<uint8_t>(~sum >> 8 * k);
+    }
+    return image;
+}
+
+// Free space, filled with 0xFF, right behind zeros of the same length as an old copier's header.
+constexpr size_t kZerosAt = 0x4000, kFreeAt = kZerosAt + core::kCopierHeader, kFreeBytes = 0x400;
+Bytes withFreeSpace(Bytes image) {
+    std::fill_n(image.begin() + kZerosAt, core::kCopierHeader, uint8_t{0});
+    std::fill_n(image.begin() + kFreeAt, kFreeBytes, uint8_t{0xFF});
+    return image;
+}
+
+// New data that is mostly zeros: at the wrong place the image has the same bytes, at the right one it has none of them.
+Bytes intoFreeSpace(Bytes image) {
+    for (size_t k = 0; k < core::kCopierHeader; ++k) image[kFreeAt + k] = k % 16 == 7 ? 0x5A : 0;
+    return image;
+}
+
+void checkIpsPlace() {
+    std::string problem;
+    const auto gives = [&](const Bytes& image, const Bytes& patch, const Bytes& want) {
+        Bytes now = image;
+        return core::applyPatch(now, patch, problem) && now == want;
+    };
+    const auto warns = [](const Bytes& image, const Bytes& patch) {
+        const patcher::RomInfo rom = patcher::inspectRom(image, patch, patcher::inspectPatch(patch, ""));
+        return rom.mark == patcher::Mark::Warning && !rom.advice.empty() && patcher::applyJob(image, patch, "").warning == rom.advice;
+    };
+
+    // other consoles know no copier header
+    Bytes nes = withFreeSpace(makeImage(21, 0x60010));
+    std::copy_n(std::array<uint8_t, 6>{'N', 'E', 'S', 0x1A, 0x10, 0x10}.begin(), 6, nes.begin());
+    check(gives(nes, makeIps(nes, intoFreeSpace(nes)), intoFreeSpace(nes)), "IPS for the NES: data into free space stays where the patch puts it");
+    Bytes grown = intoFreeSpace(nes);
+    grown.resize(0x80010, 0xFF);
+    check(gives(nes, makeIps(nes, grown), grown), "IPS for the NES: a larger game has the right length");
+    Bytes gba = withFreeSpace(makeImage(22, 0x80000));
+    gba[3] = 0xEA;
+    gba[0xB2] = 0x96;
+    check(gives(gba, makeIps(gba, intoFreeSpace(gba)), intoFreeSpace(gba)), "IPS for the Game Boy Advance: the same");
+
+    for (const size_t size : {size_t{0x80000}, size_t{0xA0000}}) {
+        const std::string name = "IPS for the SNES, " + std::to_string(size >> 10) + " KiB: ";
+        const Bytes snes = withOwnChecksum(withFreeSpace(makeImage(23, size)));
+        // the checksum in the game tells the place
+        const Bytes summed = withOwnChecksum(intoFreeSpace(snes));
+        check(gives(snes, makeIps(snes, summed), summed), name + "made without a header, the game with its checksum");
+        check(gives(snes, makeIps(withHeader(snes), withHeader(summed)), summed), name + "made with a header, the game with its checksum");
+        Bytes few = snes;
+        few[0x1234] ^= 0x55;
+        few = withOwnChecksum(few);
+        check(gives(snes, makeIps(withHeader(snes), withHeader(few)), few), name + "made with a header, a single byte and the checksum");
+        // so does the length of a game that grows
+        Bytes longer = intoFreeSpace(snes);
+        longer.resize(size * 2, 0);
+        longer.back() = 1;
+        check(gives(snes, makeIps(snes, longer), longer), name + "made without a header, the game grows");
+        check(gives(snes, makeIps(withHeader(snes), withHeader(longer)), longer), name + "made with a header, the game grows");
+        // nothing tells it: the patch is taken by its word, and the person hears of it
+        const Bytes silent = intoFreeSpace(snes);
+        check(gives(snes, makeIps(snes, silent), silent) && warns(snes, makeIps(snes, silent)), name + "without any sign it is not moved, with a warning");
+        Bytes moved = snes;
+        std::copy_n(snes.begin() + 0x10000, 0x2000, moved.begin() + 0x10000 + static_cast<std::ptrdiff_t>(core::kCopierHeader));
+        check(gives(snes, makeIps(snes, moved), moved), name + "a block moved by 512 bytes is no sign of a header");
+    }
+}
+
 void checkIps() {
     const Bytes from = makeImage(3, 0x10000);
     Bytes want = from;
@@ -433,19 +533,6 @@ void checkIps() {
     Bytes image = from;
     std::string problem;
     check(core::applyPatch(image, ips, problem) && image == want, "IPS: bytes, a run and growth " + problem);
-
-    const Bytes headered = withHeader(from);
-    Bytes shifted = {'P', 'A', 'T', 'C', 'H'};
-    const auto shiftedRecord = [&](uint32_t offset, const Bytes& data) {
-        shifted.insert(shifted.end(), {static_cast<uint8_t>(offset >> 16), static_cast<uint8_t>(offset >> 8), static_cast<uint8_t>(offset), static_cast<uint8_t>(data.size() >> 8), static_cast<uint8_t>(data.size())});
-        shifted.insert(shifted.end(), data.begin(), data.end());
-    };
-    Bytes around(from.begin() + 0x200, from.begin() + 0x240);
-    around[0x20] ^= 0xFF;
-    shiftedRecord(0x200 + core::kCopierHeader, around);
-    shifted.insert(shifted.end(), {'E', 'O', 'F'});
-    Bytes plain = from;
-    check(core::applyPatch(plain, shifted, problem) && plain[0x220] == around[0x20], "IPS made for a file with the copier header fits one without");
 
     Bytes cut = ips;
     cut.resize(cut.size() - 5);
@@ -1229,7 +1316,13 @@ void checkRealImage(const std::string& path) {
     check(patcher::applyJob(headered, patch, "").rom == to && core::cartridgeImage(headered) == from && core::cartridgeImage(from) == from, "real image: the same result from a file with the header");
     check(core::cartridgeImage(withHeader(to)) == to, "real image: an edited game is found behind the header by its own checksum");
     patcher::PatchInfo plain = patcher::inspectPatch(Bytes{'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 1, 'E', 'O', 'F'}, "");
-    check(patcher::inspectRom(from, Bytes{'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 1, 'E', 'O', 'F'}, plain).mark == patcher::Mark::Good, "real image: IPS on the original has a tick");
+    check(patcher::inspectRom(from, Bytes{'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 1, 'E', 'O', 'F'}, plain).mark == patcher::Mark::Warning, "real image: IPS without a sign of its place has a warning on the original, too");
+    Bytes noted = withOwnChecksum(to);
+    const Bytes sure = makeIps(from, noted), behind = makeIps(headered, withHeader(noted));
+    for (const Bytes& ips : {sure, behind}) {
+        const patcher::Outcome outcome = patcher::applyJob(from, ips, "");
+        check(outcome.ok && outcome.rom == noted && outcome.warning.empty(), "real image: IPS with the checksum of the game is right on the original, without a warning");
+    }
 }
 
 void writeFixtures(const std::string& folder, const std::string& romPath) {
@@ -1287,6 +1380,7 @@ int main(int argc, char** argv) {
     if (part("edits")) checkRandomEdits();
     if (part("core")) {
         checkIps();
+        checkIpsPlace();
         checkPackageText();
         checkVerdicts(from);
         checkFiles(from);

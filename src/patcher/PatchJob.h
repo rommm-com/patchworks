@@ -41,6 +41,7 @@ struct Outcome {
     std::string text;              // what happened, or what is wrong and what to do
     std::vector<uint8_t> rom;      // the patched image, without copier header
     uint32_t checksum = 0;
+    std::string warning;           // why the result may be faulty although it was made; empty when nothing speaks against it
 };
 
 // `sidecar` is the text of the file next to an IPS patch, empty when there is none.

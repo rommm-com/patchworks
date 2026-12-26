@@ -52,10 +52,14 @@ uint64_t bpsOwnBytes(const std::vector<uint8_t>& patch);
 // True when the records of an IPS file are whole and stay within the limits.
 bool ipsWellFormed(const std::vector<uint8_t>& patch);
 
-// Applies an IPS or BPS patch to a cartridge image. IPS patches made for files
-// with the 512 byte header of old copiers are moved to fit. False with the
-// reason when it is no patch or not one for this image. The image stays as it
-// was when this fails.
+// What the offsets of an IPS patch count from: the image, or a file with the bytes of an old copier in front. The patch
+// does not say. Unknown when nothing in an SNES game tells it; games of other consoles never had such bytes.
+enum class IpsPlace { Plain, BehindHeader, Unknown };
+IpsPlace ipsPlace(const std::vector<uint8_t>& image, const std::vector<uint8_t>& patch);
+
+// Applies an IPS or BPS patch to a cartridge image. IPS patches that prove to be made for files with the 512 byte header
+// of old copiers are moved to fit, all others are taken by their word. False with the reason when it is no patch or not
+// one for this image. The image stays as it was when this fails.
 bool applyPatch(std::vector<uint8_t>& image, const std::vector<uint8_t>& patch, std::string& problem);
 
 // A BPS patch that turns one image into another. Stretches that exist in

@@ -41,5 +41,6 @@ int main(int argc, char** argv) {
         return kFailed;
     }
     std::printf("%s: %s (CRC-32 %08X)\n", outcome.text.c_str(), files[2].c_str(), outcome.checksum);
+    if (!outcome.warning.empty()) std::fprintf(stderr, "%s\n", outcome.warning.c_str());
     return kDone;
 }

@@ -331,6 +331,8 @@ NSString* symbolOf(patcher::Mark mark) {
     NSMenuItem* appItem = [[NSMenuItem alloc] init];
     [bar addItem:appItem];
     NSMenu* appMenu = [[NSMenu alloc] init];
+    [appMenu addItemWithTitle:@(tr("Über Patchworks")) action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [appMenu addItem:NSMenuItem.separatorItem];
     [appMenu addItemWithTitle:text(patcher::label(patcher::Label::Quit)) action:@selector(terminate:) keyEquivalent:@"q"];
     appItem.submenu = appMenu;
     // Without these entries the keys for them do nothing in a text field.

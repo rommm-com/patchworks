@@ -18,6 +18,7 @@ The programs for macOS and Windows are on the [releases page](https://github.com
 - Applies BPS and IPS patches.
 - Checks that your ROM is the one the patch was made for, and says what is wrong if it isn't.
 - Copes with ROM files that still carry the 512 byte header of an old copier.
+- Warns you when an IPS patch can’t be checked. IPS files carry no checksum of the game, BPS files do.
 - Shows the name, version, author, description and picture of a patch if the patch brings them along.
 - Shows a list if a folder called `patches` lies next to the program.
 - Keeps everything on your computer. The browser version doesn't upload your ROM either.

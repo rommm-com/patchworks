@@ -117,7 +117,7 @@ RomInfo inspectRom(const std::vector<uint8_t>& file, const std::vector<uint8_t>&
     const std::vector<uint8_t> image = imageFor(file, info);
     rom.hasCopierHeader = image.size() != file.size();
     rom.checksum = core::crc32(image);
-    const bool original = rom.checksum == core::kOriginalChecksum;
+    const bool original = !originalName(rom.checksum).empty();
     const bool usable = info.mark != Mark::Bad && !patch.empty();
     const bool knowsSource = usable && info.hasSourceChecksum;
     const std::string good = rom.hasCopierHeader ? tr("ROM passt, Kopf entfällt") : tr("ROM passt");
@@ -138,8 +138,10 @@ RomInfo inspectRom(const std::vector<uint8_t>& file, const std::vector<uint8_t>&
         return rom;
     }
     if (original) {
-        rom.mark = Mark::Good;
-        rom.text = good;
+        const bool unproven = usable && core::ipsPlace(image, patch) == core::IpsPlace::Unknown;
+        rom.mark = unproven ? Mark::Warning : Mark::Good;
+        rom.text = unproven ? tr("Nicht prüfbar") : good;
+        if (unproven) rom.advice = tr("Der Patch enthält keine Prüfsumme. Das Ergebnis kann fehlerhaft sein.");
         return rom;
     }
     if (usable && patchChangesNothing(image, patch)) {
@@ -178,6 +180,7 @@ Outcome applyJob(const std::vector<uint8_t>& romFile, const std::vector<uint8_t>
     }
     out.ok = true;
     out.text = tr("Fertig");
+    if (rom.mark == Mark::Warning) out.warning = rom.advice;
     out.rom = std::move(image);
     return out;
 }
