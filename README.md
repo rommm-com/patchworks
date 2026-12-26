@@ -6,6 +6,10 @@ There are versions for macOS, Windows, the web browser and the command line. The
 
 **No games here.** Patchworks comes without ROMs and doesn't help you find any. You need your own copy.
 
+## Download
+
+The Mac app is on the [releases page](https://github.com/rommm-com/patchworks/releases/latest). It needs macOS 11 or newer and runs on Apple and Intel Macs. The Windows program will follow there once I have tested it on a real Windows machine.
+
 ## What it does
 
 - Applies BPS and IPS patches.
